@@ -29,8 +29,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "nih-reporter-mcp-server",
-    "shortDescription": "Search NIH RePORTER grants, investigators, and funding, linked to PubMed articles.",
-    "longDescription": "Read-only access to NIH RePORTER, the public record of biomedical research projects funded by NIH and several other HHS agencies. Search funded projects by topic, investigator, institution, institute, activity code, or fiscal year; read one grant with its abstract, investigators, and year-by-year funding history; and follow the link between grants and the PubMed articles they produced in either direction. Investigator portfolios keep people with the same name apart, and funding totals leave out subprojects so multi-project awards are counted once. No API key required.",
+    "shortDescription": "Search NIH RePORTER grants, profile investigators, sum funding by institute and year, and link grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Read-only access to NIH RePORTER, the public record of research projects funded by NIH, CDC, FDA, AHRQ, ACF, HRSA, SAMHSA, and VA since fiscal year 1985. Search funded projects by topic, investigator, organization, institute, activity code, or fiscal year; read one grant with its abstract, investigators, and year-by-year funding history; and follow the links between grants and PubMed articles in either direction. An investigator name shared by several people returns the candidates instead of merging them. Funding totals count each dollar once, so a center's subprojects are not added on top of its award, and large sets can be queried with SQL. No API key required.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [

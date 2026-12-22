@@ -11,22 +11,16 @@
 
 ---
 
-## What's Next?
+## Server rules
 
-When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
+`docs/design.md` holds the tool contracts and the reasons behind them. Read the section for a tool before changing it, and keep it and `skills/nih-reporter-guide/SKILL.md` in step with the code.
 
-1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
-2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
-3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
-4. **Add services** — scaffold domain service integrations using the `add-service` skill
-5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
-6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
-7. **Run `devcheck`** — lint, format, typecheck, and security audit
-8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
-9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
-10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
-
-Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
+- **At most one request a second to NIH, for the whole process.** NIH blocks addresses that go over it. Every request goes through `ReporterService` (`src/services/reporter/reporter-service.ts`), which holds the one paced queue; never call NIH around it, and never let `NIHREPORTER_REQUEST_INTERVAL_MS` go below 1000. A handler sends its pages one after another, never in parallel.
+- **Tests never call NIH.** `tests/helpers/fake-nih.ts` stands in at `globalThis.fetch` and fails the test on a request it doesn't know. A spawned server preloads `tests/helpers/offline-fetch.ts`.
+- **Money rules live in `src/services/funding/aggregate-awards.ts`.** Every tool that reports a total goes through it: each `appl_id` once, a subproject only when its parent award isn't in the set, a missing amount never zero, and no partial sum.
+- **A code missing from our tables is checked at the source, never refused outright.** The tables in `src/data/` are incomplete, and RePORTER silently drops a value it doesn't know, so `src/services/codes/code-resolver.ts` asks NIH before failing with `unknown_code`.
+- **RePORTER ignores a criterion it doesn't recognize** and answers with the unfiltered set. Add request criteria by name in `toCriteria()` and the `ProjectCriteria` type.
+- **Upstream text is third-party text.** `format()` escapes it with the helpers in `src/mcp-server/tools/markdown-text.ts`.
 
 ---
 
@@ -46,155 +40,87 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ### Tool
 
-```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
-
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
-  input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
-  }),
-  output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
-  }),
-  auth: ['inventory:read'],
-
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
-  },
-
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
-});
-```
-
-### Resource
+Each definition file exports a builder that takes `ToolGates` (`canvasEnabled`, `clampLimits`, `dataframeDropEnabled`), and `buildTools()` in `src/mcp-server/tools/build-tools.ts` lists them in the order a client sees. A tool that is switched off stays listed through `disabledTool()`. `dataframe-drop.tool.ts`:
 
 ```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
+import { disabledTool, tool, z } from '@cyanheads/mcp-ts-core';
+import { CanvasIdSchema } from '@cyanheads/mcp-ts-core/canvas';
+import type { ToolGates } from '@/config/server-config.js';
+import { getFundingStore } from '@/services/funding/funding-store.js';
 
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
-
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
-  ],
-});
-```
-
-### Server config
-
-```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
-});
-
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
+export function buildDataframeDropTool({ canvasEnabled, dataframeDropEnabled }: ToolGates) {
+  const definition = tool('nihreporter_dataframe_drop', {
+    description:
+      'Delete a canvas before it expires, with every table and cohort on it. This frees its place for another one.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    input: z.object({
+      canvas_id: CanvasIdSchema.describe('Canvas that nihreporter_analyze_funding returned.'),
+    }),
+    output: z.object({
+      dropped: z
+        .boolean()
+        .describe('True when the canvas was deleted, false when it was already gone.'),
+    }),
+    async handler({ canvas_id }, ctx) {
+      return { dropped: (await getFundingStore()?.drop(canvas_id, ctx)) ?? false };
+    },
+    // format() populates content[] and carries the same data as structuredContent.
+    format: ({ dropped }) => [
+      { type: 'text', text: `**Dropped:** ${dropped ? 'yes' : 'no, the canvas was already gone'}` },
+    ],
   });
-  return _config;
+
+  if (!canvasEnabled) {
+    return disabledTool(definition, {
+      reason: 'This deployment runs without a canvas, so there is nothing to delete.',
+      hint: 'CANVAS_PROVIDER_TYPE=duckdb',
+    });
+  }
+  return dataframeDropEnabled
+    ? definition
+    : disabledTool(definition, {
+        reason: 'Deleting a canvas is turned off. Canvases expire by themselves.',
+        hint: 'NIHREPORTER_DATAFRAME_DROP_ENABLED=true',
+      });
 }
 ```
 
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
+A tool that calls NIH makes one `createCallBudget(ctx)` first in its handler and passes it to every service call, so queue time, retries, and pages share one deadline. Count inputs come from `countInput()`, which serves a value above its cap at the cap.
 
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
+### Server config
 
-### Server identity and instructions
+`src/config/server-config.ts` parses these lazily with `parseEnvConfig`, so an invalid value is reported by its variable name:
 
-`createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
+| Field | Variable | Default |
+|:------|:---------|:--------|
+| `requestIntervalMs` | `NIHREPORTER_REQUEST_INTERVAL_MS` | `1100` (1000–60000) |
+| `callDeadlineMs` | `NIHREPORTER_CALL_DEADLINE_MS` | `45000` (10000–300000) |
+| `clampLimits` | `NIHREPORTER_CLAMP_LIMITS` | `true` |
+| `dataframeDropEnabled` | `NIHREPORTER_DATAFRAME_DROP_ENABLED` | `false` |
 
-```ts
-await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
-});
-```
+`readToolGates()` reads the switches that shape the tool list and never throws. `applyCanvasDefaults()` turns the canvas on and gives each one 256 MB unless `CANVAS_PROVIDER_TYPE` and `CANVAS_DEFAULT_MEMORY_LIMIT_MB` say otherwise, and runs before `createApp()`. Env booleans use `z.stringbool()`, never `z.coerce.boolean()`, which reads `"false"` as true.
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+### Entry point
 
-### Session posture and shutdown
-
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
-
-```ts
-await createApp({
-  sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
-});
-```
-
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
-
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+`src/index.ts` passes `name` and `title` (both `nih-reporter-mcp-server`), the built tool list, `skills: 'skills'`, `sessionMode: 'stateless'` (no tool asks for input mid-call), `usageReporting` (off unless the user sets `MCP_USAGE_REPORTING=true`), and the instructions from `src/mcp-server/server-instructions.ts`. `setup()` starts the RePORTER service and stores `core.canvas`; `teardown()` disposes the request queue.
 
 ---
 
 ## Context
 
-Handlers receive a unified `ctx` object. Key properties:
+What this server uses of the handler's `ctx`:
 
-| Property | Description |
-|:---------|:------------|
-| `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. |
-| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). |
-| `ctx.requestInput` | Suspend and ask the caller for more input — `return ctx.requestInput({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`. Never returns; the handler is re-entered with the answers. Always present. |
-| `ctx.inputs` | The request's responses — `.accepted(key, schema)`, `.view(key)`, `.state()`, `.dropped` — limited to what the client declared (`elicitation` and its form/url modes, `sampling`, `roots`). Client-supplied: a consent gate trusts only a `ctx.state` record it stored when it asked, bound to the operation, caller, and target (see the `api-context` skill). |
-| `ctx.clientCapabilities` | What the client declared for this request, `undefined` when no view exists. Decides whether to ask for optional context (e.g. roots); never a reason to skip a consent prompt. |
-| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). |
-| `ctx.content` | Non-text content blocks — `.image(data, mimeType)`, `.audio(data, mimeType)`, or `ctx.content(block)` for a raw block. Prepended to `content[]` after `format()`; never enters `structuredContent`. |
-| `ctx.signal` | `AbortSignal` for cancellation. |
-| `ctx.requestId` | Request ID — the one every log record of the call carries and its error envelope returns as `data.requestId`. |
-| `ctx.tenantId` | Tenant ID from JWT; `'default'` for stdio or HTTP with auth off. |
+| Property | Use here |
+|:---------|:---------|
+| `ctx.enrich` | `applied_filters`, `code_resolution`, `unmatched_values`, `clamped`, and `notice`, which reach both `structuredContent` and `content[]`. Lands only when the definition declares an `enrichment` block. |
+| `ctx.fail` | Throws a reason from the tool's `errors` contract. |
+| `ctx.log` | Request-scoped logging, visible to the client. |
+| `ctx.signal` | The caller's cancellation. Joined with the deadline in `CallBudget.signal`. |
 
 ---
 
@@ -205,21 +131,23 @@ Handlers throw — the framework catches, classifies, and formats.
 **Recommended: typed error contract.** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` on `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos at compile time, `data.reason` is auto-populated for observability, linter enforces conformance against the handler body. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. A declared `retryable` reaches the same failures the same way, as `data.retryable`, unless the throw sets its own. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it — lint-only metadata, nothing at runtime reads it. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
 
 ```ts
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
 errors: [
-  { reason: 'no_match', code: JsonRpcErrorCode.NotFound,
-    when: 'No item matched the query',
-    recovery: 'Broaden the query or check the spelling and try again.' },
+  {
+    reason: 'invalid_identifier',
+    code: JsonRpcErrorCode.ValidationError,
+    when: 'The value is not an award number, a core project number, a contract number, or an appl_id.',
+    recovery:
+      'Send a full core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
+  },
+  ...UPSTREAM_ERRORS,
 ],
-async handler(input, ctx) {
-  const item = await db.find(input.id);
-  if (!item) throw ctx.fail('no_match', `No item ${input.id}`);
-  return item;
-}
+// in the handler
+throw ctx.fail('invalid_identifier', `"${given}" can't be read as a project number or an appl_id.`);
 ```
 
-**Declare contracts inline on each tool.** The contract is part of the tool's public surface — one file should give the full picture. Don't extract a shared `errors[]` constant; per-tool repetition is the intended cost of locality.
+The failures every NIH-calling tool shares are in `src/mcp-server/tools/upstream-errors.ts`. Services and helpers throw with `data.reason`, and the tool declares that reason with `thrownBy: 'service'`. A lookup that finds nothing is a result (`found: false`, or an empty list with a notice), not an error.
+
+**Declare a tool's own contracts inline.** The contract is part of the tool's public surface. The shared lists here are `UPSTREAM_ERRORS` and the canvas errors.
 
 **Fallback (no contract entry fits):** throw via factories or plain `Error`.
 
@@ -246,20 +174,23 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point
-  config/
-    server-config.ts                    # Server-specific env vars (Zod schema)
-  services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+  index.ts                          # createApp() entry point
+  config/server-config.ts           # Server env vars and tool gates
+  data/                             # Bundled code tables
   mcp-server/
-    tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+    server-instructions.ts          # Orientation sent at initialize
+    tools/
+      definitions/*.tool.ts         # One tool per file
+      build-tools.ts                # Registration list
+      *.ts                          # Shared input schemas, output schemas, and renderers
+  services/
+    reporter/                       # Paced, cached NIH API client
+    codes/                          # Code normalization and source checks
+    funding/                        # Totals, cohort reading, canvas tables
+    investigators/                  # Telling namesakes apart
+    canvas-accessor.ts              # Holds the DataCanvas from setup()
+skills/nih-reporter-guide/          # Skill published to agents that use the server
+tests/                              # Mirrors src/, with fixtures and helpers
 ```
 
 ---
@@ -268,10 +199,10 @@ src/
 
 | What | Convention | Example |
 |:-----|:-----------|:--------|
-| Files | kebab-case with suffix | `search-docs.tool.ts` |
-| Tool/resource/prompt names | snake_case | `search_docs` |
-| Directories | kebab-case | `src/services/doc-search/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'Search items by query and filter.'` |
+| Files | kebab-case with suffix | `search-projects.tool.ts` |
+| Tool names | snake_case with the `nihreporter_` prefix | `nihreporter_search_projects` |
+| Directories | kebab-case | `src/services/reporter/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'List the staged tables and their columns.'` |
 
 ---
 
@@ -282,9 +213,11 @@ Two skill trees live at the project root, written for different readers:
 | Tree | For | Written by |
 |:-----|:----|:-----------|
 | `framework-skills/` | The agent developing this server — framework skills (`metadata.audience: external`) plus any development-time skills of the server's own | `init` and the `maintenance` sync (framework skills); you (your own) |
-| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, deliberately, with the `add-skill` skill. Absent by default; usually none is needed |
+| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, deliberately, with the `add-skill` skill. `nih-reporter-guide` |
 
 Development skills are modular instructions. Read them directly when a task matches — e.g., `framework-skills/add-tool/SKILL.md` when adding a tool. `bun run list-skills` prints the full registry. Their directory is deliberately not `skills/`: Claude Code and Codex auto-load a plugin's root `skills/`, so a server that ships `.claude-plugin/` or `.codex-plugin/` would hand them to every agent that installs it.
+
+This server publishes one, `skills/nih-reporter-guide/SKILL.md`. Its gates and identifier chains describe live tool behavior, so a change to a tool updates it.
 
 A published skill in root `skills/` reaches plugin installs and the `.mcpb` bundle as-is, ships in the npm package and the Docker image, and reaches MCP clients when the server opts in with `createApp({ skills: 'skills' })`. `lint:packaging` validates the tree.
 
@@ -354,10 +287,13 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run format` | Auto-fix formatting (safe fixes only) |
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
+| `bun run test:coverage` | Tests with coverage |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
+| `bun run release:github` | Create the GitHub Release for the current tag |
+| `bun run publish-mcp` | Publish `server.json` to the MCP Registry |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
@@ -366,9 +302,9 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ## Bundling
 
-`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips five classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources; and dependency test suites — a `test/`, `tests/`, or `__tests__/` directory at a package's root, and `*.test.*` and `*.spec.*` scripts anywhere (a `tests/` deeper in a package can be runtime code and stays). A server using DataCanvas therefore ships a portable bundle without the DuckDB native — `@duckdb/node-api` is an optional peer loaded lazily, so canvas tools report an actionable install hint and every other tool works normally. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected. Consumers who don't need it can delete `manifest.json` and `.mcpbignore`; `lint:packaging` skips cleanly.
+`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips five classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources; and dependency test suites — a `test/`, `tests/`, or `__tests__/` directory at a package's root, and `*.test.*` and `*.spec.*` scripts anywhere (a `tests/` deeper in a package can be runtime code and stays). This server's bundle therefore ships without the DuckDB native, and `manifest.json` sets `CANVAS_PROVIDER_TYPE=none`: the dataframe tools are off and `nihreporter_analyze_funding` totals at most 5,000 rows. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected.
 
-**Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
+**Adding an env var touches both files:** `server.json` (registry discovery, `environmentVariables[]`) always, and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`) when a bundle user should set it or it is required. `lint:packaging` (run by `devcheck`) verifies that each `manifest.json` variable is in `server.json` and each required one without a default is in `manifest.json`, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
 **README install badges** (Claude Desktop `.mcpb`, Codex, GitHub Copilot) and the `encodeURIComponent` config-generation command are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
 
@@ -415,7 +351,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
 // Server's own code — via path alias
-import { getMyService } from '@/services/my-domain/my-service.js';
+import { getReporterService } from '@/services/reporter/reporter-service.js';
 ```
 
 ---
@@ -423,20 +359,14 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional strings and lists use the helpers in `optional-input.ts`, so a blank counts as unset
 - [ ] JSDoc `@fileoverview` + `@module` on every file
-- [ ] `ctx.log` for logging, `ctx.state` for storage
-- [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
-- [ ] `format()` renders all data the LLM needs — different clients forward different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`); both must carry the same data
-- [ ] If wrapping external API: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
-- [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
-- [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
-- [ ] Registered in `createApp()` arrays (directly or via barrel exports)
-- [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
-- [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
-- [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description
-- [ ] `.codex-plugin/mcp.json` updated — server name key is the unscoped repo name; every user-supplied variable (API key, contact email, instance URL) is listed in `env_vars` so Codex forwards it from the user's environment. Never write `"KEY": ""` into `env` — an empty value replaces the user's exported key and is read as unset
-- [ ] `.claude-plugin/plugin.json` populated — `name`, `version`, `description`, `author`, `repository`, `license`, `keywords` from `package.json`; inline `mcpServers` entry keyed by the unscoped repo name. Every user-supplied variable is declared under `userConfig` (`type`, `title`, `description`; `sensitive: true` for keys and tokens; `required: true` or `default: ""`) and referenced from `env` as `"KEY": "${user_config.<option>}"` — mirror the `user_config` block in `manifest.json`. Never write `"KEY": ""` into `env`
-- [ ] Any new root dev path has a root-anchored line in `.mcpbignore`; `bun run bundle` and `lint:packaging` pass
-- [ ] If the server publishes a skill in root `skills/`: `lint:packaging` passes, and `field-test` verified every gate and identifier claim in it against live tool behavior
-- [ ] `npm run devcheck` passes
+- [ ] Handlers throw on failure — `ctx.fail`, error factories, or plain `Error`, no try/catch
+- [ ] `format()` renders every field `structuredContent` carries
+- [ ] Upstream fields stay nullable where NIH omits them, a missing value is never filled in, and tests include a sparse row
+- [ ] Money is totalled by `aggregateAwards` only
+- [ ] Every NIH request goes through `ReporterService` with a `CallBudget`; no test reaches NIH
+- [ ] New tools are added to `buildTools()`
+- [ ] A changed tool behavior is carried into `docs/design.md`, `skills/nih-reporter-guide/SKILL.md`, `server-instructions.ts`, and `README.md`
+- [ ] A new env var is in `server-config.ts`, `server.json`, `manifest.json` if a bundle user should set it, `.env.example`, and the README table
+- [ ] `bun run devcheck` and `bun run test` pass

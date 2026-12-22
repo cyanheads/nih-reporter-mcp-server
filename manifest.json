@@ -35,7 +35,6 @@
     }
   },
   "tools_generated": true,
-  "prompts_generated": true,
   "user_config": {
     "NIHREPORTER_REQUEST_INTERVAL_MS": {
       "title": "Request interval (milliseconds)",
