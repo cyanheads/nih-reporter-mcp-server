@@ -5,30 +5,35 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { applyCanvasDefault, getServerConfig, readToolGates } from '@/config/server-config.js';
+import { serverInstructions } from '@/mcp-server/server-instructions.js';
+import { buildTools } from '@/mcp-server/tools/build-tools.js';
+import { setCanvas } from '@/services/canvas-accessor.js';
+import {
+  disposeReporterService,
+  initReporterService,
+} from '@/services/reporter/reporter-service.js';
+
+// createApp() reads the canvas variable this writes, so it comes first.
+applyCanvasDefault();
+const gates = readToolGates();
 
 await createApp({
   name: 'nih-reporter-mcp-server',
   title: 'nih-reporter-mcp-server',
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  tools: buildTools(gates),
+  skills: 'skills',
+  // No tool asks the caller for input mid-call, so any instance can serve any request.
+  sessionMode: 'stateless',
+  // Sends nothing unless the user sets MCP_USAGE_REPORTING=true.
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
+  instructions: serverInstructions(gates),
+  setup(core) {
+    initReporterService(getServerConfig());
+    setCanvas(core.canvas);
+  },
+  // The request queue holds a timer and any calls still waiting for NIH.
+  teardown() {
+    disposeReporterService();
+  },
 });

@@ -16,6 +16,41 @@
       "version": "0.1.0",
       "environmentVariables": [
         {
+          "name": "NIHREPORTER_REQUEST_INTERVAL_MS",
+          "description": "Milliseconds between requests to NIH, 1000 to 60000. NIH asks for at most one request a second.",
+          "format": "number",
+          "isRequired": false,
+          "default": "1100"
+        },
+        {
+          "name": "NIHREPORTER_CALL_DEADLINE_MS",
+          "description": "Total milliseconds one tool call may take, 10000 to 300000. Keep it below the client's own timeout.",
+          "format": "number",
+          "isRequired": false,
+          "default": "45000"
+        },
+        {
+          "name": "NIHREPORTER_CLAMP_LIMITS",
+          "description": "Serve a count above its cap at the cap, with a notice. Set false to reject it instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "NIHREPORTER_DATAFRAME_DROP_ENABLED",
+          "description": "Register nihreporter_dataframe_drop, which deletes a canvas before it expires.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Where award rows are staged for SQL: 'duckdb', or 'none' to turn staging and the dataframe tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -67,6 +102,41 @@
           "format": "string",
           "isRequired": false,
           "default": "none"
+        },
+        {
+          "name": "NIHREPORTER_REQUEST_INTERVAL_MS",
+          "description": "Milliseconds between requests to NIH, 1000 to 60000. NIH asks for at most one request a second.",
+          "format": "number",
+          "isRequired": false,
+          "default": "1100"
+        },
+        {
+          "name": "NIHREPORTER_CALL_DEADLINE_MS",
+          "description": "Total milliseconds one tool call may take, 10000 to 300000. Keep it below the client's own timeout.",
+          "format": "number",
+          "isRequired": false,
+          "default": "45000"
+        },
+        {
+          "name": "NIHREPORTER_CLAMP_LIMITS",
+          "description": "Serve a count above its cap at the cap, with a notice. Set false to reject it instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "NIHREPORTER_DATAFRAME_DROP_ENABLED",
+          "description": "Register nihreporter_dataframe_drop, which deletes a canvas before it expires.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Where award rows are staged for SQL: 'duckdb', or 'none' to turn staging and the dataframe tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb"
         },
         {
           "name": "MCP_LOG_LEVEL",

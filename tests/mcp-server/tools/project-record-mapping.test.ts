@@ -1,0 +1,384 @@
+/**
+ * @fileoverview How one NIH row becomes a project row and a full record, and which fields each has to ask for.
+ * @module tests/mcp-server/tools/project-record-mapping.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  OPTIONAL_ROW_FIELDS,
+  PROJECT_RECORD_FIELDS,
+  PROJECT_ROW_FIELDS,
+  type ProjectRecord,
+  type ProjectRow,
+  projectRecordSchema,
+  projectRowSchema,
+  toProjectRecord,
+  toProjectRow,
+} from '@/mcp-server/tools/project-record.js';
+import { UpstreamProjectSchema } from '@/services/reporter/reporter-schemas.js';
+import type { UpstreamProject } from '@/services/reporter/types.js';
+import { FULL_RECORD, FULL_SOURCE_ROW } from '../../fixtures/full-project.js';
+import { asRequested, upstreamRow } from '../../helpers/award-rows.js';
+
+const FULL_UPSTREAM = UpstreamProjectSchema.parse(FULL_SOURCE_ROW);
+
+/** A record for a row that says nothing beyond which award-year it is. */
+const EMPTY_RECORD: ProjectRecord = {
+  appl_id: 10_990_078,
+  project_num: null,
+  core_project_num: null,
+  subproject_id: null,
+  fiscal_year: 1990,
+  title: null,
+  investigators: null,
+  organization: null,
+  agency_code: null,
+  administering_ic: null,
+  activity_code: null,
+  award_type: null,
+  funding_mechanism: null,
+  award_amount: null,
+  is_active: null,
+  project_start: null,
+  project_end: null,
+  budget_end: null,
+  opportunity_number: null,
+  study_section: null,
+  url: null,
+  abstract: null,
+  spending_categories: null,
+  program_officers: null,
+  public_health_relevance: null,
+  preferred_terms: null,
+  direct_cost: null,
+  indirect_cost: null,
+  funding_ics: null,
+  award_notice_date: null,
+  budget_start: null,
+  congressional_district: null,
+  assistance_listing: null,
+  date_added: null,
+};
+
+const IDENTITY = { appl_id: 10_990_078, fiscal_year: 1990 };
+
+const recordOf = (overrides: Partial<UpstreamProject>) => toProjectRecord(upstreamRow(overrides));
+
+/** The part of a full record that a search row has. */
+const {
+  public_health_relevance: _relevance,
+  preferred_terms: _terms,
+  direct_cost: _direct,
+  indirect_cost: _indirect,
+  funding_ics: _funders,
+  award_notice_date: _notice,
+  budget_start: _budgetStart,
+  congressional_district: _district,
+  assistance_listing: _listing,
+  date_added: _added,
+  ...FULL_PROJECT_ROW
+} = FULL_RECORD;
+
+describe('a full row', () => {
+  it('maps to every field', () => {
+    expect(toProjectRecord(FULL_UPSTREAM)).toEqual(FULL_RECORD);
+    expect(toProjectRow(FULL_UPSTREAM)).toEqual(FULL_PROJECT_ROW);
+  });
+
+  it('is what the schemas describe', () => {
+    expect(projectRecordSchema.parse(FULL_RECORD)).toEqual(FULL_RECORD);
+    expect(projectRowSchema.parse(FULL_PROJECT_ROW)).toEqual(FULL_PROJECT_ROW);
+  });
+});
+
+describe('an empty row', () => {
+  it('maps to nulls when the source left everything out', () => {
+    expect(toProjectRecord(IDENTITY)).toEqual(EMPTY_RECORD);
+  });
+
+  it('maps to nulls when the source sent nulls and objects of nulls', () => {
+    const nulls = Object.fromEntries(
+      Object.keys(UpstreamProjectSchema.shape).map((name) => [name, null]),
+    );
+    const row = UpstreamProjectSchema.parse({
+      ...nulls,
+      ...IDENTITY,
+      agency_ic_admin: { abbreviation: null, code: null, name: null },
+      full_study_section: { name: null, srg_code: null },
+      organization: {
+        dept_type: null,
+        org_city: null,
+        org_country: null,
+        org_ipf_code: null,
+        org_name: null,
+        org_state: null,
+        primary_uei: null,
+      },
+    });
+    expect(toProjectRecord(row)).toEqual(EMPTY_RECORD);
+  });
+
+  it('maps to nulls when the source sent blanks', () => {
+    expect(
+      toProjectRecord({
+        ...IDENTITY,
+        abstract_text: ' \r\n \r\n',
+        agency_ic_admin: { abbreviation: ' ', code: '', name: ' ' },
+        award_notice_date: '',
+        budget_start: ' ',
+        cfda_code: ' ',
+        cong_dist: '',
+        date_added: '',
+        full_study_section: { name: '', srg_code: ' ' },
+        organization: { org_city: ' ', org_name: '', primary_uei: ' ' },
+        phr_text: '\u2028',
+        pref_terms: ' ',
+        project_detail_url: ' ',
+        project_title: '',
+      }),
+    ).toEqual(EMPTY_RECORD);
+  });
+
+  it('is what the schemas describe', () => {
+    expect(projectRecordSchema.parse(EMPTY_RECORD)).toEqual(EMPTY_RECORD);
+  });
+
+  it('is null in every field but the id and the year, and nothing may be left out', () => {
+    const nullable = Object.keys(FULL_RECORD).filter(
+      (field) => projectRecordSchema.safeParse({ ...FULL_RECORD, [field]: null }).success,
+    );
+    expect(Object.keys(FULL_RECORD).filter((field) => !nullable.includes(field))).toEqual([
+      'appl_id',
+      'fiscal_year',
+    ]);
+    for (const field of Object.keys(FULL_RECORD)) {
+      const partial = Object.fromEntries(
+        Object.entries(FULL_RECORD).filter(([name]) => name !== field),
+      );
+      expect(projectRecordSchema.safeParse(partial).success, field).toBe(false);
+    }
+  });
+});
+
+describe('a list with nothing in it', () => {
+  it.each([
+    ['investigators', { principal_investigators: [] }],
+    ['program_officers', { program_officers: [] }],
+    ['spending_categories', { spending_categories: [], spending_categories_desc: '' }],
+    ['funding_ics', { agency_ic_fundings: [] }],
+    ['preferred_terms', { pref_terms: ' ; ;' }],
+  ] as const satisfies [keyof ProjectRecord, Partial<UpstreamProject>][])(
+    'is null, as the description of %s says',
+    (field, source) => {
+      expect(recordOf(source)[field]).toBeNull();
+    },
+  );
+});
+
+describe('requested fields', () => {
+  const ON_REQUEST = { abstract: null, program_officers: null, spending_categories: null };
+
+  it('cover a full record', () => {
+    expect(toProjectRecord(asRequested(FULL_UPSTREAM, PROJECT_RECORD_FIELDS))).toEqual(FULL_RECORD);
+  });
+
+  it('cover a search row but for the three parts it returns on request', () => {
+    expect(toProjectRow(asRequested(FULL_UPSTREAM, PROJECT_ROW_FIELDS))).toEqual({
+      ...FULL_PROJECT_ROW,
+      ...ON_REQUEST,
+    });
+  });
+
+  it.each(['abstract', 'program_officers', 'spending_categories'] as const)(
+    'fill %s alone when a search asks for it',
+    (part) => {
+      const fields = [...PROJECT_ROW_FIELDS, ...OPTIONAL_ROW_FIELDS[part]];
+      expect(toProjectRow(asRequested(FULL_UPSTREAM, fields))).toEqual({
+        ...FULL_PROJECT_ROW,
+        ...ON_REQUEST,
+        [part]: FULL_PROJECT_ROW[part],
+      });
+    },
+  );
+
+  it('name nothing twice, and never the 30 KB of terms', () => {
+    expect(new Set(PROJECT_RECORD_FIELDS).size).toBe(PROJECT_RECORD_FIELDS.length);
+    expect(PROJECT_RECORD_FIELDS).not.toContain('Terms');
+    expect(PROJECT_RECORD_FIELDS).toContain('PrefTerms');
+  });
+});
+
+describe('names', () => {
+  const investigators = (...people: NonNullable<UpstreamProject['principal_investigators']>) =>
+    recordOf({ principal_investigators: people }).investigators;
+
+  it('join first, middle, and last with single spaces, whichever are there', () => {
+    expect(
+      investigators(
+        { first_name: 'Odalys', last_name: 'Quarrowby', middle_name: 'Brindle' },
+        { first_name: 'Teofil', last_name: 'Umberlisk', middle_name: '' },
+        { first_name: ' Maelo ', last_name: 'van  der Ostrowhip', middle_name: ' ' },
+        { first_name: null, last_name: 'Vantorrel', middle_name: null },
+      )?.map((person) => person.name),
+    ).toEqual([
+      'Odalys Brindle Quarrowby',
+      'Teofil Umberlisk',
+      'Maelo van der Ostrowhip',
+      'Vantorrel',
+    ]);
+  });
+
+  it('keep a person the source says nothing about, with nulls', () => {
+    expect(investigators({ first_name: null, last_name: '', middle_name: null })).toEqual([
+      { is_contact: null, name: null, profile_id: null },
+    ]);
+    expect(recordOf({ program_officers: [{ first_name: null }] }).program_officers).toEqual([
+      { name: null },
+    ]);
+  });
+});
+
+describe('partly filled parts', () => {
+  it('stay when any one value is there', () => {
+    const record = recordOf({
+      agency_ic_admin: { abbreviation: null, code: null, name: 'An  Unlisted Center' },
+      full_study_section: { name: 'Tidal Studies', srg_code: null },
+      organization: { org_name: null, primary_uei: 'ZZTESTUEI077' },
+    });
+    expect(record.administering_ic).toEqual({
+      abbreviation: null,
+      code: null,
+      name: 'An Unlisted Center',
+    });
+    expect(record.study_section).toEqual({ code: null, name: 'Tidal Studies' });
+    expect(record.organization).toEqual({
+      city: null,
+      country: null,
+      department: null,
+      ipf_code: null,
+      name: null,
+      state: null,
+      uei: 'ZZTESTUEI077',
+    });
+  });
+
+  it('keep a funder with no amount', () => {
+    expect(
+      recordOf({ agency_ic_fundings: [{ abbreviation: 'NCI', fy: null, total_cost: null }] })
+        .funding_ics,
+    ).toEqual([{ abbreviation: 'NCI', fiscal_year: null, name: null, total_cost: null }]);
+  });
+});
+
+describe('dates', () => {
+  it('lose their time of day', () => {
+    expect(
+      recordOf({
+        award_notice_date: '2024-02-14T00:00:00',
+        budget_start: '2023-12-01T23:59:59Z',
+        date_added: '2024-02-17T16:17:48',
+      }),
+    ).toMatchObject({
+      award_notice_date: '2024-02-14',
+      budget_start: '2023-12-01',
+      date_added: '2024-02-17',
+    });
+  });
+});
+
+describe('preferred terms', () => {
+  it('are split on semicolons, without the empty parts', () => {
+    expect(
+      recordOf({ pref_terms: ';Affect; Biological  Models;; ;Testing;' }).preferred_terms,
+    ).toEqual(['Affect', 'Biological Models', 'Testing']);
+  });
+
+  it('can be a single one', () => {
+    expect(recordOf({ pref_terms: 'Affect' }).preferred_terms).toEqual(['Affect']);
+  });
+});
+
+describe('spending categories', () => {
+  const categoriesOf = (ids: number[] | null, names: string | null) =>
+    recordOf({ spending_categories: ids, spending_categories_desc: names }).spending_categories;
+
+  it('take the bundled name over the one on the row', () => {
+    expect(categoriesOf([132, 276], 'Cancer (all kinds); Genetics')).toEqual([
+      { id: 132, name: 'Cancer' },
+      { id: 276, name: 'Genetics' },
+    ]);
+  });
+
+  it('take the name on the row for an id the table does not know', () => {
+    expect(categoriesOf([132, 31_999], 'Cancer; Tidal  Memory')).toEqual([
+      { id: 132, name: 'Cancer' },
+      { id: 31_999, name: 'Tidal Memory' },
+    ]);
+  });
+
+  it.each([
+    { what: 'fewer names than ids', names: 'Tidal Memory' },
+    // One of these names holds the separator itself, so no position can be trusted.
+    { what: 'more names than ids', names: 'Cancer; Tides; Currents' },
+    { what: 'no names', names: null },
+  ])('leave an unknown id unnamed when the row has $what', ({ names }) => {
+    expect(categoriesOf([132, 31_999], names)).toEqual([
+      { id: 132, name: 'Cancer' },
+      { id: 31_999, name: null },
+    ]);
+  });
+
+  it('are null without ids, even beside names', () => {
+    expect(categoriesOf(null, 'Cancer')).toBeNull();
+  });
+});
+
+describe('abstracts and relevance statements', () => {
+  const PADDED =
+    'DESCRIPTION (provided by applicant):   Invented   molluscs      \r\nremember the tide.               \r\n\r\n   \r\n\r\nAim 1:\tAsk them.   \r\n';
+  const CLEAN =
+    'DESCRIPTION (provided by applicant): Invented molluscs\nremember the tide.\n\nAim 1: Ask them.';
+
+  it('lose the padding of their lines and keep lines and paragraphs', () => {
+    const record = recordOf({ abstract_text: PADDED, phr_text: PADDED });
+    expect(record.abstract).toBe(CLEAN);
+    expect(record.public_health_relevance).toBe(CLEAN);
+  });
+
+  it('are otherwise whole, however long', () => {
+    const long = Array.from({ length: 2_000 }, (_, index) => `Sentence ${index}.`).join(' ');
+    expect(recordOf({ abstract_text: long }).abstract).toBe(long);
+  });
+});
+
+describe('a search row', () => {
+  it('has the fields the tool promises and no others', () => {
+    const row: ProjectRow = toProjectRow(FULL_UPSTREAM);
+    expect(Object.keys(row).sort()).toEqual([
+      'abstract',
+      'activity_code',
+      'administering_ic',
+      'agency_code',
+      'appl_id',
+      'award_amount',
+      'award_type',
+      'budget_end',
+      'core_project_num',
+      'fiscal_year',
+      'funding_mechanism',
+      'investigators',
+      'is_active',
+      'opportunity_number',
+      'organization',
+      'program_officers',
+      'project_end',
+      'project_num',
+      'project_start',
+      'spending_categories',
+      'study_section',
+      'subproject_id',
+      'title',
+      'url',
+    ]);
+  });
+});

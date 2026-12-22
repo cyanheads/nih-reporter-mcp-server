@@ -1,0 +1,459 @@
+/**
+ * @fileoverview What an analysis answers with once a cohort is read: dollars worked out by hand, what is cut and
+ * what is staged, the union of several cohorts, and the same values in the text as in the structure.
+ * @module tests/mcp-server/tools/definitions/analyze-funding-answer.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  centerRow,
+  fundedRow,
+  fundedRows,
+  paidBy,
+  subprojectRow,
+} from '../../../fixtures/funded-rows.js';
+import { projectRow, type SourceProject } from '../../../fixtures/source-rows.js';
+import {
+  liveCanvases,
+  spendCall,
+  startCanvas,
+  stopClock,
+  useCanvas,
+} from '../../../helpers/canvas.js';
+import { pageOf, useFakeNih } from '../../../helpers/fake-nih.js';
+import {
+  type Analysis,
+  analyze,
+  canvasOf,
+  rowsOf,
+  servedBy,
+} from '../../../helpers/funding-tools.js';
+import { leavesOf } from '../../../helpers/leaves.js';
+
+useCanvas();
+const nih = useFakeNih({ requestIntervalMs: 0 });
+
+const FY2024 = { fiscal_years: [2024] };
+
+/** A breakdown as `key: dollars`, in the order it was given. */
+const dollarsBy = ({ breakdowns }: Pick<Analysis, 'breakdowns'>, index = 0) =>
+  breakdowns[index]?.groups.map(({ key, total_award_amount }) => [key, total_award_amount]);
+
+describe('the subproject rule', () => {
+  it('leaves subprojects out when their parent award is in the cohort', async () => {
+    // $900 is the center's whole amount. The two subprojects are $300 and $500 of it.
+    nih.projects([
+      centerRow(2001, 900),
+      subprojectRow(2002, 300),
+      subprojectRow(2003, 500),
+      fundedRow(3001, 50),
+    ]);
+    const answer = await analyze({ text: 'tides', group_by: ['activity_code'] });
+    expect(answer.cohort).toMatchObject({ matched_rows: 4, read_rows: 4 });
+    expect(answer.totals).toMatchObject({
+      award_years: 2,
+      median_award_amount: 475,
+      projects: 2,
+      subprojects_counted: 0,
+      total_award_amount: 950,
+    });
+    expect(dollarsBy(answer)).toEqual([
+      ['P30', 900],
+      ['R01', 50],
+    ]);
+    expect(answer.award_years.map(({ appl_id }) => appl_id)).toEqual([2001, 3001]);
+  });
+
+  it('counts them in its place when it is not', async () => {
+    nih.projects([subprojectRow(2002, 300), subprojectRow(2003, 500), fundedRow(3001, 50)]);
+    const answer = await analyze({ spending_categories: ['132'] });
+    expect(answer.totals).toMatchObject({
+      award_years: 3,
+      projects: 2,
+      subprojects_counted: 2,
+      total_award_amount: 850,
+    });
+    expect(answer.award_years.map(({ appl_id }) => appl_id)).toEqual([2002, 2003, 3001]);
+  });
+
+  it('looks for the parent of the same award only, not of the same grant', async () => {
+    // Last year's parent doesn't cover this year's subproject.
+    nih.projects([
+      centerRow(2001, 900, { fiscal_year: 2023, project_num: '5P30CA900500-11' }),
+      subprojectRow(2002, 300),
+    ]);
+    const answer = await analyze({ text: 'tides' });
+    expect(answer.totals).toMatchObject({
+      award_years: 2,
+      projects: 1,
+      subprojects_counted: 1,
+      total_award_amount: 1200,
+    });
+    expect(dollarsBy(answer)).toEqual([
+      ['2023', 900],
+      ['2024', 300],
+    ]);
+  });
+
+  it('uncounts subprojects in the union when a later cohort brings the parent, and only there', async () => {
+    nih.projects(
+      servedBy({
+        2024: [centerRow(2001, 900), fundedRow(3001, 50)],
+        tides: [subprojectRow(2002, 300), subprojectRow(2003, 500), fundedRow(3002, 7)],
+      }),
+    );
+    const first = await analyze({ fact_limit: 0, text: 'tides' });
+    const canvas_id = canvasOf(first);
+    expect(first.totals).toMatchObject({ subprojects_counted: 2, total_award_amount: 807 });
+    expect(first.staged?.combined_totals).toBeNull();
+    expect(first.staged?.combined_breakdowns).toEqual([]);
+
+    const second = await analyze({ ...FY2024, canvas_id });
+    expect(second.totals).toMatchObject({ award_years: 2, total_award_amount: 950 });
+    // 900 + 50 + 7, with the $800 of subprojects inside the 900.
+    expect(second.staged).toMatchObject({
+      combined_totals: {
+        award_years: 3,
+        median_award_amount: 50,
+        projects: 3,
+        subprojects_counted: 0,
+        total_award_amount: 957,
+      },
+      rows: 5,
+    });
+    expect(dollarsBy({ breakdowns: second.staged?.combined_breakdowns ?? [] })).toEqual([
+      ['2024', 957],
+    ]);
+    expect(await rowsOf(canvas_id, 'SELECT SUM(award_amount) AS d FROM award_years')).toEqual([
+      { d: 957 },
+    ]);
+
+    const again = await analyze({ canvas_id, text: 'tides' });
+    expect(again.totals).toEqual(first.totals);
+    expect(again.award_years).toHaveLength(3);
+  });
+});
+
+describe('the union of cohorts', () => {
+  it('counts what they share once, median and breakdowns included', async () => {
+    nih.projects(
+      servedBy({
+        2023: [fundedRow(1003, 40), fundedRow(1004, 80, { fiscal_year: 2023 })],
+        2024: [fundedRow(1001, 10), fundedRow(1002, 20), fundedRow(1003, 40)],
+      }),
+    );
+    const canvas_id = canvasOf(await analyze({ ...FY2024, fact_limit: 0 }));
+    const { staged, totals } = await analyze({ canvas_id, fiscal_years: [2023] });
+    expect(totals).toMatchObject({ award_years: 2, total_award_amount: 120 });
+    expect(staged?.combined_totals).toEqual({
+      active_award_amount: 150,
+      active_award_years: 4,
+      award_years: 4,
+      award_years_without_amount: 0,
+      first_fiscal_year: 2023,
+      last_fiscal_year: 2024,
+      median_award_amount: 30,
+      projects: 4,
+      subprojects_counted: 0,
+      total_award_amount: 150,
+    });
+    expect(staged?.tables).toEqual([
+      { name: 'award_years', row_count: 4 },
+      { name: 'award_year_ics', row_count: 4 },
+      { name: 'cohorts', row_count: 2 },
+      { name: 'cohort_members', row_count: 5 },
+    ]);
+    expect(await rowsOf(canvas_id, 'SELECT SUM(award_amount) AS d FROM award_years')).toEqual([
+      { d: 150 },
+    ]);
+  });
+
+  it('is not totalled while any cohort is unfinished', async () => {
+    const long = fundedRows(5001, 600, 10);
+    nih.projects(servedBy({ 2024: fundedRows(1001, 2, 10) }));
+    stopClock();
+    const canvas_id = canvasOf(await analyze({ ...FY2024, fact_limit: 0 }));
+    nih.projects((request) => {
+      spendCall();
+      return pageOf(long, request);
+    });
+    const unfinished = await analyze({ canvas_id, fiscal_years: [2023] });
+    expect(unfinished.cohort.complete).toBe(false);
+    expect(unfinished.staged).toMatchObject({ combined_breakdowns: [], combined_totals: null });
+
+    // The finished one has its own totals still, and the union none.
+    const finished = await analyze({ ...FY2024, canvas_id });
+    expect(finished.totals).toMatchObject({ award_years: 2, total_award_amount: 20 });
+    expect(finished.staged).toMatchObject({ combined_breakdowns: [], combined_totals: null });
+    expect(finished.guidance).toBeNull();
+
+    nih.projects(long);
+    const done = await analyze({ canvas_id, fiscal_years: [2023] });
+    expect(done.staged?.combined_totals).toMatchObject({
+      award_years: 602,
+      total_award_amount: 6020,
+    });
+  });
+});
+
+describe('breakdowns', () => {
+  it('come one for each dimension, which a repeat does not double', async () => {
+    nih.projects([
+      fundedRow(1001, 100, { agency_ic_fundings: [paidBy('NCI', 60), paidBy('NIA', 40)] }),
+      fundedRow(1002, 30, { agency_ic_fundings: null }),
+    ]);
+    const answer = await analyze({
+      ...FY2024,
+      group_by: ['funding_ic', 'administering_ic', 'funding_ic'],
+    });
+    expect(
+      answer.breakdowns.map(({ counts_overlap, dimension }) => [dimension, counts_overlap]),
+    ).toEqual([
+      ['funding_ic', true],
+      ['administering_ic', false],
+    ]);
+    expect(dollarsBy(answer, 0)).toEqual([
+      ['NCI', 60],
+      ['NIA', 40],
+      [null, 30],
+    ]);
+    expect(dollarsBy(answer, 1)).toEqual([['NCI', 130]]);
+  });
+
+  it('are by fiscal year unless told otherwise', async () => {
+    nih.projects([fundedRow(1001, 1, { fiscal_year: 2023 }), fundedRow(1002, 2)]);
+    const answer = await analyze({ agencies: ['NCI'] });
+    expect(answer.breakdowns.map(({ dimension }) => dimension)).toEqual(['fiscal_year']);
+    expect(answer.totals).toMatchObject({ first_fiscal_year: 2023, last_fiscal_year: 2024 });
+  });
+
+  it('are cut to the largest groups, or the latest years, and the totals are not', async () => {
+    const at = (name: string) => {
+      const { organization } = projectRow();
+      return organization && { ...organization, org_ipf_code: name, org_name: name };
+    };
+    nih.projects([
+      fundedRow(1001, 5, { fiscal_year: 2021, organization: at('SMALL') }),
+      fundedRow(1002, 50, { fiscal_year: 2022, organization: at('LARGE') }),
+      fundedRow(1003, 20, { fiscal_year: 2023, organization: at('MIDDLE') }),
+    ]);
+    const answer = await analyze({
+      agencies: ['NCI'],
+      group_by: ['organization', 'fiscal_year'],
+      group_limit: 2,
+    });
+    expect(dollarsBy(answer, 0)).toEqual([
+      ['LARGE', 50],
+      ['MIDDLE', 20],
+    ]);
+    expect(dollarsBy(answer, 1)).toEqual([
+      ['2022', 50],
+      ['2023', 20],
+    ]);
+    expect(answer.breakdowns.map(({ group_count, shown }) => [shown, group_count])).toEqual([
+      [2, 3],
+      [2, 3],
+    ]);
+    expect(answer.truncated).toBe(true);
+    expect(answer.totals?.total_award_amount).toBe(75);
+  });
+
+  it('are whole at exactly the limit', async () => {
+    nih.projects([fundedRow(1001, 5, { fiscal_year: 2021 }), fundedRow(1002, 50)]);
+    const answer = await analyze({ agencies: ['NCI'], group_limit: 2 });
+    expect(answer.truncated).toBe(false);
+  });
+
+  it('of the union count toward truncated too', async () => {
+    nih.projects(
+      servedBy({
+        2023: [fundedRow(1002, 2, { fiscal_year: 2023 })],
+        2024: [fundedRow(1001, 1)],
+      }),
+    );
+    const canvas_id = canvasOf(await analyze({ ...FY2024, fact_limit: 0 }));
+    // One year in the cohort, two in the union.
+    const second = await analyze({ canvas_id, fiscal_years: [2023], group_limit: 1 });
+    expect(second.breakdowns[0]).toMatchObject({ group_count: 1, shown: 1 });
+    expect(second.staged?.combined_breakdowns[0]).toMatchObject({ group_count: 2, shown: 1 });
+    expect(second.truncated).toBe(true);
+  });
+});
+
+describe('what is listed and what is staged', () => {
+  it('lists the lowest appl_ids, and stages the rows once there are more than it lists', async () => {
+    nih.projects(fundedRows(1001, 3, 10));
+    const whole = await analyze({ ...FY2024, fact_limit: 3 });
+    expect(whole).toMatchObject({ staged: null, truncated: false });
+    expect(whole.award_years).toHaveLength(3);
+    expect(whole.text).toContain('Nothing was staged.');
+    expect(liveCanvases()).toBe(0);
+
+    const cut = await analyze({ ...FY2024, fact_limit: 2 });
+    expect(cut.award_years.map(({ appl_id }) => appl_id)).toEqual([1001, 1002]);
+    expect(cut.truncated).toBe(true);
+    expect(cut.staged).toMatchObject({ combined_totals: null, rows: 3 });
+    expect(liveCanvases()).toBe(1);
+  });
+
+  it('lists ten unless told otherwise', async () => {
+    nih.projects(fundedRows(1001, 11, 10));
+    const answer = await analyze(FY2024);
+    expect(answer.award_years).toHaveLength(10);
+    expect(answer.staged?.rows).toBe(11);
+  });
+
+  it('counts the rows read, not the rows that count, when it decides to stage', async () => {
+    nih.projects([centerRow(2001, 900), subprojectRow(2002, 300), subprojectRow(2003, 500)]);
+    const answer = await analyze({ fact_limit: 1, text: 'tides' });
+    expect(answer.award_years.map(({ appl_id }) => appl_id)).toEqual([2001]);
+    expect(answer.truncated).toBe(false);
+    expect(answer.staged?.rows).toBe(3);
+  });
+
+  it('always stages with fact_limit 0, even a cohort that is empty', async () => {
+    nih.projects([]);
+    const answer = await analyze({ ...FY2024, fact_limit: 0 });
+    expect(answer).toMatchObject({
+      award_years: [],
+      cohort: { complete: true, matched_rows: 0, read_rows: 0 },
+      staged: { rows: 0 },
+      truncated: false,
+    });
+  });
+
+  it('stages a small cohort when a canvas is given', async () => {
+    nih.projects(servedBy({ 2023: fundedRows(2001, 1, 10), 2024: fundedRows(1001, 1, 10) }));
+    const canvas_id = canvasOf(await analyze({ ...FY2024, fact_limit: 0 }));
+    const answer = await analyze({ canvas_id, fact_limit: 500, fiscal_years: [2023] });
+    expect(answer.staged).toMatchObject({ canvas_id, rows: 2 });
+  });
+
+  it('takes a blank canvas_id for none', async () => {
+    nih.projects(fundedRows(1001, 1, 10));
+    expect((await analyze({ ...FY2024, canvas_id: '' })).staged).toBeNull();
+  });
+
+  it('says how to query the rows and when they expire', async () => {
+    stopClock(Date.UTC(2026, 11, 21, 15));
+    startCanvas();
+    nih.projects(fundedRows(1001, 1, 10));
+    const { staged, text } = await analyze({ ...FY2024, fact_limit: 0 });
+    expect(staged?.next_step).toBe(
+      'Call nihreporter_dataframe_describe with this canvas_id for tables and columns, then nihreporter_dataframe_query.',
+    );
+    expect(staged?.expires_at).toBe('2026-12-22T15:00:00.000Z');
+    expect(text).toContain(staged?.next_step);
+    expect(text).toContain('2026-12-22T15:00:00.000Z');
+  });
+});
+
+describe('a cohort with nothing to add up', () => {
+  it('has zero award-years and null amounts when nothing matched', async () => {
+    nih.projects([]);
+    const answer = await analyze(FY2024);
+    expect(answer.totals).toEqual({
+      active_award_amount: null,
+      active_award_years: 0,
+      award_years: 0,
+      award_years_without_amount: 0,
+      first_fiscal_year: null,
+      last_fiscal_year: null,
+      median_award_amount: null,
+      projects: 0,
+      subprojects_counted: 0,
+      total_award_amount: null,
+    });
+    expect(answer.breakdowns).toEqual([
+      { counts_overlap: false, dimension: 'fiscal_year', group_count: 0, groups: [], shown: 0 },
+    ]);
+  });
+
+  it('has a null total, never $0, when no row carries an amount', async () => {
+    nih.projects([fundedRow(1001, null), fundedRow(1002, null)]);
+    const answer = await analyze(FY2024);
+    expect(answer.totals).toMatchObject({
+      active_award_amount: null,
+      award_years: 2,
+      award_years_without_amount: 2,
+      median_award_amount: null,
+      total_award_amount: null,
+    });
+    expect(answer.text).not.toContain('$0');
+  });
+
+  it('is totalled from rows that leave fields out', async () => {
+    // Everything but the identity is missing, not null, as the source does with fields it has nothing for.
+    const bare = { appl_id: 1001, fiscal_year: 2024 } as SourceProject;
+    nih.projects([bare, fundedRow(1002, 30)]);
+    const answer = await analyze({ ...FY2024, group_by: ['organization'] });
+    expect(answer.totals).toMatchObject({
+      active_award_years: 1,
+      award_years: 2,
+      award_years_without_amount: 1,
+      projects: 2,
+      total_award_amount: 30,
+    });
+    expect(dollarsBy(answer)).toEqual([
+      ['9900001', 30],
+      [null, null],
+    ]);
+  });
+});
+
+describe('the text beside the structure', () => {
+  /** How a value may read in text. */
+  const readings = (value: boolean | number | string | null): string[] => {
+    if (value === null) return ['not reported', 'none'];
+    if (typeof value === 'boolean') return value ? ['yes', 'true'] : ['no', 'false'];
+    if (typeof value === 'number') return [String(value), `$${value.toLocaleString('en-US')}`];
+    return [value];
+  };
+
+  it('carries every value of a full answer', async () => {
+    nih.projects(
+      servedBy({
+        2023: [centerRow(2001, 900_001, { fiscal_year: 2023 }), fundedRow(3001, 50_003)],
+        tides: [subprojectRow(2002, 300_007), subprojectRow(2003, null), fundedRow(3002, 7011)],
+      }),
+    );
+    const canvas_id = canvasOf(await analyze({ fact_limit: 0, text: 'tides' }));
+    const { text, ...answer } = await analyze({
+      canvas_id,
+      fact_limit: 1000,
+      fiscal_years: [2023],
+      group_by: ['fiscal_year', 'funding_ic', 'organization'],
+      group_limit: 1,
+    });
+    expect(answer.staged?.combined_totals).not.toBeNull();
+    expect(answer.staged?.cohorts).toHaveLength(2);
+    expect(answer.clamped).toEqual([{ applied: 500, input: 'fact_limit', requested: 1000 }]);
+
+    const leaves = leavesOf(answer);
+    expect(leaves.length).toBeGreaterThan(150);
+    const missing = leaves
+      .filter(({ value }) => !readings(value).some((reading) => text.includes(reading)))
+      .map(({ name, value }) => `${name}: ${value}`);
+    expect(missing).toEqual([]);
+  });
+
+  it('carries every value of an unfinished answer', async () => {
+    stopClock();
+    nih.projects((request) => {
+      spendCall();
+      return pageOf(fundedRows(1001, 700, 10), request);
+    });
+    const { text, ...answer } = await analyze(FY2024);
+    expect(answer.guidance).not.toBeNull();
+    const missing = leavesOf(answer)
+      // The guidance has its canvas id as code, so that a copied one carries no escapes.
+      .map((leaf) =>
+        leaf.name === 'guidance'
+          ? { ...leaf, value: String(leaf.value).replace(canvasOf({ ...answer, text }), '`$&`') }
+          : leaf,
+      )
+      .filter(({ value }) => !readings(value).some((reading) => text.includes(reading)))
+      .map(({ name, value }) => `${name}: ${value}`);
+    expect(missing).toEqual([]);
+  });
+});

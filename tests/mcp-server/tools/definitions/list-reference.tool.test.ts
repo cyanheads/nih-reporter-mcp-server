@@ -1,0 +1,403 @@
+/**
+ * @fileoverview The reference tool on both surfaces: every topic, the filter, paging, and the count above its
+ * cap with the clamp on and off. What the bundled tables hold is tested in `tests/data`.
+ * @module tests/mcp-server/tools/definitions/list-reference.tool.test
+ */
+
+import type { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ToolGates } from '@/config/server-config.js';
+import { buildListReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
+import { NO_FILTERS } from '@/mcp-server/tools/project-filters.js';
+import { parseProjectId } from '@/mcp-server/tools/project-id.js';
+import { resolveCodes } from '@/services/codes/code-resolver.js';
+import { openCall } from '../../../helpers/calls.js';
+import { useFakeClock } from '../../../helpers/fake-clock.js';
+import { useFakeNih } from '../../../helpers/fake-nih.js';
+import { cellsOf, readBack } from '../../../helpers/markdown.js';
+
+useFakeClock();
+const nih = useFakeNih();
+
+afterEach(() => {
+  expect(nih.requests).toEqual([]);
+});
+
+const gates: ToolGates = { canvasEnabled: true, clampLimits: true, dataframeDropEnabled: false };
+const clamping = buildListReferenceTool(gates);
+const strict = buildListReferenceTool({ ...gates, clampLimits: false });
+const withoutCanvas = buildListReferenceTool({ ...gates, canvasEnabled: false });
+
+type Tool = typeof clamping;
+type Input = z.input<Tool['input']>;
+type Output = z.output<Tool['output']> & {
+  clamped: { applied: number; input: string; requested: number }[];
+  notice?: string;
+};
+
+/** Each code topic and how many entries it lists. */
+const CODE_TOPICS = [
+  { topic: 'ics', total: 54 },
+  { topic: 'agencies', total: 8 },
+  { topic: 'activity_codes', total: 299 },
+  { topic: 'award_types', total: 11 },
+  { topic: 'funding_mechanisms', total: 12 },
+  { topic: 'spending_categories', total: 349 },
+  { topic: 'organization_types', total: 78 },
+  { topic: 'departments', total: 46 },
+  { topic: 'states', total: 56 },
+] as const;
+const TEXT_TOPICS = ['text_search', 'identifiers', 'amounts', 'limits'] as const;
+
+/** One successful call, as a client that reads either surface gets it. */
+async function look(input: Input, tool: Tool = clamping): Promise<{ data: Output; text: string }> {
+  const result = await runToolContract(tool, input);
+  expect(result.isError).toBeFalsy();
+  const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+  return { data: result.structuredContent as Output, text };
+}
+
+const codesOf = ({ data }: { data: Output }) => data.entries.map(({ code }) => code);
+
+/** The rows of the one table in `markdown`, each keyed by the table's headings. */
+function tableIn(markdown: string): Record<string, string>[] {
+  const [head = '', , ...rows] = markdown.split('\n').filter((line) => line.startsWith('|'));
+  const headings = cellsOf(head);
+  return rows.map((row) => {
+    const cells = cellsOf(row).map(readBack);
+    expect(cells).toHaveLength(headings.length);
+    return Object.fromEntries(headings.map((heading, index) => [heading, cells[index] ?? '']));
+  });
+}
+
+const refusedByEither = [
+  { name: 'refuses an unknown topic', input: { topic: 'budget' as 'ics' } },
+  { name: 'refuses a negative offset', input: { topic: 'ics' as const, offset: -1 } },
+  { name: 'refuses a limit of zero', input: { topic: 'ics' as const, limit: 0 } },
+  { name: 'refuses half an entry', input: { topic: 'ics' as const, limit: 2.5 } },
+].map((refusal) => ({ ...refusal, code: JsonRpcErrorCode.InvalidParams }));
+
+describe('with the clamp on', () => {
+  toolContractSuite(clamping, {
+    success: [
+      ...CODE_TOPICS.map(({ topic, total }) => ({
+        name: `lists ${topic}`,
+        input: { topic, limit: 500 },
+        expected: { topic, total, next_offset: null, text: null },
+      })),
+      ...TEXT_TOPICS.map((topic) => ({
+        name: `explains ${topic}`,
+        input: { topic },
+        expected: { topic, entries: [], total: 0, next_offset: null },
+      })),
+      {
+        name: 'serves a limit above the cap at the cap',
+        input: { topic: 'spending_categories', limit: 1e20 },
+        expected: { total: 349, next_offset: null },
+        assert: ({ content, structuredContent }) => {
+          expect(structuredContent).toMatchObject({
+            clamped: [{ input: 'limit', requested: 1e20, applied: 500 }],
+          });
+          expect(JSON.stringify(content)).toContain(
+            'limit: 100000000000000000000 requested, 500 applied',
+          );
+        },
+      },
+    ],
+    errors: refusedByEither,
+  });
+});
+
+describe('with the clamp off', () => {
+  toolContractSuite(strict, {
+    success: [
+      {
+        name: 'serves a limit at the cap',
+        input: { topic: 'spending_categories', limit: 500 },
+        expected: { total: 349 },
+        assert: ({ structuredContent }) => {
+          expect(structuredContent).toMatchObject({ clamped: [] });
+        },
+      },
+    ],
+    errors: [
+      ...refusedByEither,
+      {
+        name: 'refuses a limit above the cap',
+        input: { topic: 'spending_categories', limit: 501 },
+        code: JsonRpcErrorCode.InvalidParams,
+      },
+    ],
+  });
+});
+
+describe('the definition', () => {
+  it('is closed to the world, read-only, and declares no errors', () => {
+    expect(clamping.annotations).toEqual({
+      idempotentHint: true,
+      openWorldHint: false,
+      readOnlyHint: true,
+    });
+    expect(clamping.errors).toBeUndefined();
+  });
+});
+
+describe.each(CODE_TOPICS)('$topic', ({ topic, total }) => {
+  it('holds the same entries in the text as in the data', async () => {
+    const { data, text } = await look({ topic, limit: 500 });
+    expect(data.entries).toHaveLength(total);
+
+    const rows = tableIn(text);
+    expect(rows).toHaveLength(total);
+    // Markdown shows a run of spaces as one, and one organization type is stored with two.
+    const shown = (value: string) => value.replace(/\s+/g, ' ');
+    for (const [index, { code, details, name }] of data.entries.entries()) {
+      const row = rows[index] ?? {};
+      expect(row.Code).toBe(shown(code));
+      for (const [heading, value] of [
+        ['Name', name],
+        ['Details', details],
+      ] as const) {
+        // A column that holds nothing in any row is left out. A gap in a column that is there says so.
+        if (value !== null) expect(row[heading]).toBe(shown(value));
+        else expect([undefined, 'none', 'not reported']).toContain(row[heading]);
+      }
+    }
+    expect(text).toContain(`${total} of ${total}`);
+    expect(readBack(text)).toContain(data.source);
+    expect(text).toContain(data.as_of);
+  });
+
+  it('lists only codes that the filter of the same name takes without a lookup', async () => {
+    const codes = codesOf(await look({ topic, limit: 500 }));
+    const filter = { ics: 'agencies', states: 'org_states' }[topic as string] ?? topic;
+    const { codeResolution, filters } = await resolveCodes(
+      { ...NO_FILTERS, [filter]: codes },
+      openCall(),
+    );
+    expect(filters).toEqual({ ...NO_FILTERS, [filter]: codes });
+    expect(codeResolution).toEqual([]);
+  });
+});
+
+describe('details', () => {
+  const detailsOf = async (input: Input, code: string) => {
+    const { data, text } = await look({ limit: 500, ...input });
+    const details = data.entries.find((entry) => entry.code === code)?.details;
+    expect(details).toBeTruthy();
+    expect(readBack(text)).toContain(details);
+    return details;
+  };
+
+  it("carry an institute's agency, its code in grant numbers, and the codes that are refused", async () => {
+    const details = await detailsOf({ topic: 'ics' }, 'NCI');
+    for (const part of ['NIH', 'CA', 'CB', 'CM', 'CN', 'CO', 'CP']) {
+      expect(details).toMatch(new RegExp(`\\b${part}\\b`));
+    }
+  });
+
+  it('carry the category of an activity code, or say it is not on the published list', async () => {
+    expect(await detailsOf({ topic: 'activity_codes' }, 'R01')).toBe('Research and Development');
+    expect(await detailsOf({ topic: 'activity_codes' }, 'N01')).toMatch(
+      /seen on awards, not on NIH's published list/i,
+    );
+  });
+
+  it('say which agencies publish no amounts', async () => {
+    expect(await detailsOf({ topic: 'agencies' }, 'VA')).toMatch(/never/);
+  });
+});
+
+describe('the filter', () => {
+  it.each<{ codes: string[]; input: Input; name: string }>([
+    { name: 'a code', input: { topic: 'activity_codes', filter: 'k99' }, codes: ['K99'] },
+    {
+      name: 'a numeric code',
+      input: { topic: 'spending_categories', filter: '5680' },
+      codes: ['5680'],
+    },
+    {
+      name: 'the code inside grant numbers',
+      input: { topic: 'ics', filter: 'TW' },
+      codes: ['FIC'],
+    },
+    { name: 'a name', input: { topic: 'ics', filter: 'national cancer' }, codes: ['NCI'] },
+    {
+      name: 'words of a name in another order',
+      input: { topic: 'ics', filter: 'blood heart' },
+      codes: ['NHLBI'],
+    },
+    {
+      name: 'a name without its punctuation',
+      input: { topic: 'spending_categories', filter: 'alzheimers dementias' },
+      codes: ['3246', '3254'],
+    },
+    {
+      name: 'punctuation the name lacks',
+      input: { topic: 'ics', filter: 'Heart, Lung' },
+      codes: ['NHLBI'],
+    },
+    {
+      name: 'a code and a word of its name',
+      input: { topic: 'states', filter: 'NM mexico' },
+      codes: ['NM'],
+    },
+  ])('finds entries by $name', async ({ codes, input }) => {
+    const { data, text } = await look(input);
+    expect(data.entries.map(({ code }) => code)).toEqual(codes);
+    expect(data.total).toBe(codes.length);
+    expect(tableIn(text).map(({ Code }) => Code)).toEqual(codes);
+    expect(data.notice).toBeUndefined();
+  });
+
+  it('takes a number where text belongs', async () => {
+    const filter = 5680 as unknown as string;
+    expect(codesOf(await look({ topic: 'spending_categories', filter }))).toEqual(['5680']);
+  });
+
+  it.each(['', '  '])('is unset when it is blank: %j', async (filter) => {
+    expect((await look({ topic: 'states', filter })).data.total).toBe(56);
+  });
+
+  it.each(['moonbeams', 'cancer moonbeams', '???'])(
+    'answers %j, which fits nothing, with an empty page and the topics to try',
+    async (filter) => {
+      const { data, text } = await look({ topic: 'ics', filter });
+      expect(data).toMatchObject({ entries: [], next_offset: null, text: null, total: 0 });
+      for (const topic of [...CODE_TOPICS.map((entry) => entry.topic), ...TEXT_TOPICS]) {
+        expect(data.notice).toMatch(new RegExp(`\\b${topic}\\b`));
+      }
+      expect(data.notice).toContain(filter);
+      expect(readBack(text)).toContain(data.notice);
+    },
+  );
+
+  it('is repeated in the text without becoming Markdown', async () => {
+    const { data, text } = await look({
+      topic: 'ics',
+      filter: '[x](https://attacker.example) *y*',
+    });
+    expect(data.notice).toContain('[x](https://attacker.example) *y*');
+    expect(text).toContain('\\[x\\](https://attacker.example) \\*y\\*');
+  });
+});
+
+describe('paging', () => {
+  it('serves 50 entries unless asked otherwise', async () => {
+    const { data, text } = await look({ topic: 'states' });
+    expect(data).toMatchObject({ next_offset: 50, total: 56 });
+    expect(data.entries).toHaveLength(50);
+    expect(text).toContain('50 of 56');
+    expect(text).toMatch(/Next offset:\*\* 50\b/);
+  });
+
+  it('reaches every entry once by following next_offset', async () => {
+    const walked: string[] = [];
+    const offsets: (number | null)[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = await look({ topic: 'activity_codes', limit: 100, offset });
+      walked.push(...codesOf(page));
+      offset = page.data.next_offset;
+      offsets.push(offset);
+    }
+    expect(offsets).toEqual([100, 200, null]);
+    expect(new Set(walked).size).toBe(299);
+    expect(walked).toEqual(codesOf(await look({ topic: 'activity_codes', limit: 500 })));
+  });
+
+  it('pages through what the filter found, not the whole topic', async () => {
+    const input = { topic: 'spending_categories', filter: 'alzheimers', limit: 2 } as const;
+    const first = await look(input);
+    expect(first.data).toMatchObject({ next_offset: 2, total: 3 });
+    expect(codesOf(first)).toEqual(['40', '3246']);
+    const second = await look({ ...input, offset: 2 });
+    expect(second.data).toMatchObject({ next_offset: null, total: 3 });
+    expect(codesOf(second)).toEqual(['3254']);
+  });
+
+  it('has no next page when the last entry is on this one', async () => {
+    const { data } = await look({ topic: 'award_types', limit: 11 });
+    expect(data.next_offset).toBeNull();
+    expect(data.entries).toHaveLength(11);
+  });
+
+  it.each([56, 57, 1_000_000])('says that offset %d is past the end', async (offset) => {
+    const { data, text } = await look({ topic: 'states', offset });
+    expect(data).toMatchObject({ entries: [], next_offset: null, total: 56 });
+    expect(data.notice).toMatch(new RegExp(`\\b${offset}\\b.*\\b56\\b`));
+    expect(text).toContain(data.notice);
+  });
+});
+
+describe('text topics', () => {
+  it.each(TEXT_TOPICS)('give %s whole on both surfaces', async (topic) => {
+    const { data, text } = await look({ topic });
+    expect(data.text?.length).toBeGreaterThan(200);
+    expect(text).toContain(data.text);
+    expect(readBack(text)).toContain(data.source);
+    expect(text).toContain(data.as_of);
+  });
+
+  it('explain every operator and field of a text search', async () => {
+    const { data } = await look({ topic: 'text_search' });
+    for (const word of [
+      'and',
+      'or',
+      'advanced',
+      'title',
+      'abstract',
+      'terms',
+      'AND',
+      'OR',
+      'NOT',
+    ]) {
+      expect(data.text).toMatch(new RegExp(`\\b${word}\\b`));
+    }
+  });
+
+  it('give example numbers that are read as what they are said to be', async () => {
+    const { data } = await look({ topic: 'identifiers' });
+    const kindOf = (label: string) => {
+      const example = new RegExp(`\\*\\*[^*]*${label}[^*]*\\*\\*, \`([^\`]+)\``).exec(
+        data.text ?? '',
+      )?.[1];
+      return parseProjectId(example ?? '')?.kind;
+    };
+    expect(kindOf('Core project number')).toBe('grant');
+    expect(kindOf('Award number')).toBe('grant');
+    expect(kindOf('appl_id')).toBe('appl_id');
+    expect(kindOf('Contract number')).toBe('other');
+  });
+
+  it('say that a missing amount is not zero', async () => {
+    const { data } = await look({ topic: 'amounts' });
+    expect(data.text).toMatch(/null is not zero/i);
+    expect(data.text).toMatch(/VA awards never/);
+  });
+
+  it('give the limits a call runs into', async () => {
+    const { data } = await look({ topic: 'limits' });
+    for (const limit of ['500 rows', '15,000', '5,000', '10,000', 'at most 5 a call']) {
+      expect(data.text).toContain(limit);
+    }
+  });
+
+  it('say what this server does with a count above its cap', async () => {
+    const served = (await look({ topic: 'limits' })).data.text;
+    const refused = (await look({ topic: 'limits' }, strict)).data.text;
+    expect(served).toMatch(/served at the cap/);
+    expect(served).not.toMatch(/rejected/);
+    expect(refused).toMatch(/above its cap is rejected/);
+    expect(refused).not.toMatch(/clamped|served at the cap/);
+  });
+
+  it('name nothing that needs a canvas when there is none', async () => {
+    const named = await Promise.all(TEXT_TOPICS.map((topic) => look({ topic }, withoutCanvas)));
+    for (const { text } of named) expect(text).not.toMatch(/canvas|dataframe/i);
+    expect((await look({ topic: 'limits' })).text).toContain('nihreporter_dataframe_query');
+  });
+});
