@@ -96,11 +96,11 @@ describe('subprojects that stand in for a parent award', () => {
   it.each([
     {
       count: 1,
-      says: /^1 subproject matched where its parent award didn't, and is counted in its place\.$/,
+      says: /^1 subproject matched where its parent award didn't, and is counted in its place\. NIH's amounts for a center's subprojects can add up to more than the center's own award\.$/,
     },
     {
       count: 2,
-      says: /^2 subprojects matched where their parent award didn't, and are counted in place of their parents\.$/,
+      says: /^2 subprojects matched where their parent award didn't, and are counted in place of their parents\. NIH's amounts for a center's subprojects can add up to more than the center's own award\.$/,
     },
   ])('are said to: $count', async ({ count, says }) => {
     nih.projects(Array.from({ length: count }, (_, index) => subprojectRow(2001 + index, 10)));
@@ -232,6 +232,7 @@ describe('several at once', () => {
       "FY2027 is still being awarded, so it isn't comparable with earlier years.",
       '1 award-year carries no published amount and is not in the total.',
       "2 subprojects matched where their parent award didn't, and are counted in place of their parents.",
+      "NIH's amounts for a center's subprojects can add up to more than the center's own award.",
       'Totals are whole awards. For what each IC paid, read the funding_ic breakdown.',
     );
   });

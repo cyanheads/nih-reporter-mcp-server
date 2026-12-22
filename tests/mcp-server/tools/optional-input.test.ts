@@ -56,6 +56,17 @@ describe('optionalText', () => {
   });
 
   it.each([
+    ['Children’s Hospital', "Children's Hospital"],
+    ['‘marsh’', "'marsh'"],
+    ['“marsh birds”', '"marsh birds"'],
+    ['PA–20‑185', 'PA-20-185'],
+    ['marsh — birds', 'marsh — birds'],
+  ])('reads the typeset punctuation of %j as %j', (value, plain) => {
+    expect(text.parse(value)).toBe(plain);
+    expect(codes.parse([value])).toEqual([plain]);
+  });
+
+  it.each([
     [0, '0'],
     [40, '40'],
     [10_000_001, '10000001'],

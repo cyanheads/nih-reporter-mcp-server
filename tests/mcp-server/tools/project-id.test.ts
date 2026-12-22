@@ -38,6 +38,9 @@ describe('a grant number', () => {
     ['3R01CA900001-06A1S2', '3R01CA900001-06A1S2'],
     ['4N R01 CA900001-05', '4NR01CA900001-05'],
     ['4CR01CA900001-05', '4CR01CA900001-05'],
+    // As a PDF or a word processor sets them.
+    ['5R01CA900001–03', '5R01CA900001-03'],
+    ['5R01CA900001‑03', '5R01CA900001-03'],
   ])('reads %j', (input, projectNum) => {
     expect(parseProjectId(input)).toEqual(grant(projectNum));
   });

@@ -6,6 +6,7 @@
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { centerRow, fundedRow, paidBy, subprojectRow } from '../fixtures/funded-rows.js';
 import { award } from './award-rows.js';
+import { openCall } from './calls.js';
 import { fundingStore } from './canvas.js';
 
 export const WHOLE = 'a'.repeat(12);
@@ -58,7 +59,7 @@ export async function stageSmallCanvas(): Promise<string> {
       resumedFrom: null,
     },
     ROWS,
-    ctx,
+    openCall(),
   );
   return canvas.canvasId;
 }
@@ -71,6 +72,6 @@ export async function addPartialCohort(canvasId: string): Promise<void> {
     canvas,
     { cohort_id: PARTIAL, filters: [], matched_rows: 3, resumedFrom: null },
     [award(fundedRow(3001, 5))],
-    ctx,
+    openCall(),
   );
 }

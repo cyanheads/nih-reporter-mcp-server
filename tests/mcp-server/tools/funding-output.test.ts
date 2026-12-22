@@ -117,6 +117,7 @@ const AWARD_COLUMNS = [
   { name: 'core_project_num', nullable: true, mistyped: 900_077 },
   { name: 'project_num', nullable: true, mistyped: 900_077 },
   { name: 'subproject_id', nullable: true, mistyped: 5_417 },
+  { name: 'title', nullable: true, mistyped: 1 },
   { name: 'fiscal_year', nullable: false, mistyped: 2023.5 },
   { name: 'agency_code', nullable: true, mistyped: 1 },
   { name: 'administering_ic', nullable: true, mistyped: 1 },
@@ -278,9 +279,10 @@ describe('renderBreakdown', () => {
       '$12,345,678',
       '$234,567.50',
     ]);
+    // NIH left out the funder. That the group has no name is no gap in its data.
     expect(cellsOf(second ?? '')).toEqual([
       'not reported',
-      'not reported',
+      'none',
       '17',
       '13',
       '17',
@@ -327,7 +329,7 @@ describe('renderBreakdown', () => {
 describe('renderAwardRows', () => {
   it('carries every column of every row under its name', () => {
     const [header = '', rule = '', full = '', empty = ''] = renderAwardRows([FULL_ROW, EMPTY_ROW]);
-    expect(rule).toMatch(/^\|(?: -+ \|){29}$/);
+    expect(rule).toMatch(/^\|(?: -+ \|){30}$/);
     const names = cellsOf(header);
     expect(Object.fromEntries(cellsOf(full).map((text, index) => [names[index], text]))).toEqual({
       activity_code: 'P30',
@@ -359,9 +361,10 @@ describe('renderAwardRows', () => {
       study_section: 'TIDE',
       study_section_name: 'Tidal Studies Study Section\\[TIDE\\]',
       subproject_id: '5417',
+      title: 'Tidal memory in invented molluscs',
     });
     // Three columns are never null: the id, the key made from it, and the year.
-    expect(cellsOf(empty)).toHaveLength(29);
+    expect(cellsOf(empty)).toHaveLength(30);
     expect(cellsOf(empty).filter((text) => text !== 'not reported')).toEqual([
       '10990078',
       '10990078',
@@ -385,9 +388,9 @@ describe('renderAwardRows', () => {
     const lines = renderAwardRows([text]);
     expect(lines).toHaveLength(4);
     const cells = cellsOf(lines[2] ?? '');
-    expect(cells).toHaveLength(29);
+    expect(cells).toHaveLength(30);
     // Every column but the id, the year, the three costs, and the flag holds text.
-    expect(cells.filter((value) => value === inert)).toHaveLength(23);
+    expect(cells.filter((value) => value === inert)).toHaveLength(24);
   });
 
   it('writes no table at all without rows', () => {

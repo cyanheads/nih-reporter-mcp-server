@@ -31,7 +31,7 @@ export const UPSTREAM_ERRORS = [
     when: 'The call ran out of time before every answer from NIH arrived.',
     retryable: true,
     recovery:
-      'Repeat the same call. Pages already read are cached for an hour, so it picks up where it stopped.',
+      'Repeat the same call. Pages already read are cached for an hour. If it runs out again, ask for less at once: NIH is slowest on rows deep in a broad search.',
     thrownBy: 'service',
   },
   {
@@ -46,10 +46,10 @@ export const UPSTREAM_ERRORS = [
   {
     reason: 'upstream_rejected',
     code: JsonRpcErrorCode.ValidationError,
-    when: 'NIH rejects the request without saying why.',
+    when: 'NIH rejects the request.',
     retryable: false,
     recovery:
-      'NIH rejected the request without saying why. Call again with fewer values or filters. For a text search, check the syntax with nihreporter_list_reference topic text_search.',
+      'Correct the value if this error gives the reason NIH stated. Otherwise call again with fewer values or filters.',
     thrownBy: 'service',
   },
   {

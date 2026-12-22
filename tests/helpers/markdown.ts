@@ -43,6 +43,15 @@ export function readBack(markdown: string): string {
   return markdown.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
+/** `content[]` as one string, with Markdown escapes taken out so that it can be compared with the values. */
+export function textOf({
+  content,
+}: {
+  content: readonly { text?: string; type: string }[];
+}): string {
+  return readBack(content.map((block) => (block.type === 'text' ? block.text : '')).join('\n'));
+}
+
 /** The value after each `**Label:**` of a list, read back, so that a value under the wrong label shows. */
 export function labelledValues(markdown: string): Record<string, string> {
   return Object.fromEntries(

@@ -11,6 +11,7 @@ import type { ProjectCriteria } from '@/services/reporter/types.js';
 import type { appliedFiltersSchema, unmatchedValuesSchema } from './input-notes.js';
 import { blankAsUnset, listWithDefault, optionalList, optionalText } from './optional-input.js';
 import { parseProjectId } from './project-id.js';
+import { toSearchText } from './search-text.js';
 
 /** The largest amount the source accepts. */
 const MAX_AWARD_AMOUNT = 2_147_483_647;
@@ -36,15 +37,16 @@ const awardAmount = z.number().int().min(0).max(MAX_AWARD_AMOUNT).optional();
 /** The inputs, to spread into a tool's input object. */
 export const projectFilterShape = {
   text: optionalText(
-    'Words to look for in titles, abstracts, and indexed terms. Double quotes make a phrase.',
+    'Words to look for in titles, abstracts, and indexed terms. Double quotes make a phrase, and a word with punctuation inside it, such as COVID-19, is read as one.',
   ),
   text_operator: blankAsUnset(z.enum(['and', 'or', 'advanced']).default('and')).describe(
-    'How the words in text combine: and needs all of them, or needs any, and advanced reads AND, OR, NOT, and parentheses written in text.',
+    'How the words in text combine: and needs all of them, or needs any, and advanced reads AND, OR, NOT, and parentheses written in text, with AND between words side by side.',
   ),
   text_fields: listWithDefault(z.enum(['title', 'abstract', 'terms']), {
     max: 3,
     defaults: ['title', 'abstract', 'terms'],
-    description: 'Where text is looked for.',
+    description:
+      'Where text is looked for. Each is judged by itself: the words have to meet in one of them, and NOT rules a word out of that one only.',
     itemDescription: 'One part of the award record.',
   }),
   fiscal_years: optionalList(z.number().int().min(1985), {
@@ -76,7 +78,7 @@ export const projectFilterShape = {
   award_types: optionalList(z.string(), {
     max: 12,
     description:
-      'Application types, such as 1 for new awards, 2 for competing renewals, 3 for supplements, and 5 for noncompeting continuations.',
+      'Application types, such as 1 for new awards, 2 for competing renewals, 3 for supplements, and 5 for noncompeting continuations. Intramural projects carry 1 in every year.',
     itemDescription: 'Type code, such as 1 or 4N.',
   }),
   funding_mechanisms: optionalList(z.string(), {
@@ -143,7 +145,7 @@ export const projectFilterShape = {
     itemDescription: 'Opportunity number, such as PA-20-185 or RFA-CA-21-001.',
   }),
   award_amount_min: awardAmount.describe(
-    "Least amount in US dollars for one award-year. Leaves out awards without a published amount, and applies to each row, so a center's subprojects are measured on their own.",
+    'Least amount in US dollars for one award-year. Leaves out awards without a published amount. Where subprojects are in the set, each is measured on its own.',
   ),
   award_amount_max: awardAmount.describe(
     'Most in US dollars for one award-year. Leaves out awards without a published amount.',
@@ -225,7 +227,8 @@ function badRange(message: string) {
  * Checks what can be judged without asking NIH. Call it before `resolveCodes`.
  *
  * @param hasOtherFilter - The tool narrows the search by an input of its own, such as an investigator.
- * @throws {McpError} `no_filters`, `conflicting_filters`, `invalid_range`, or `invalid_identifier`.
+ * @throws {McpError} `no_filters`, `invalid_text`, `conflicting_filters`, `invalid_range`, or
+ *   `invalid_identifier`.
  */
 export function validateFilters(filters: ProjectFilters, hasOtherFilter = false): void {
   // Asked of the criteria, so that an input that adds none can never pass for a filter.
@@ -269,6 +272,8 @@ export function validateFilters(filters: ProjectFilters, hasOtherFilter = false)
  * Builds the request from resolved filters. Names every criterion, because the source ignores one it doesn't
  * know and answers with the unfiltered set. The caller adds what its own inputs decide, such as
  * `exclude_subprojects`.
+ *
+ * @throws {McpError} `invalid_text`, unless the filters went through {@link validateFilters}.
  */
 export function toCriteria(filters: ProjectFilters): ProjectCriteria {
   const {
@@ -296,7 +301,7 @@ export function toCriteria(filters: ProjectFilters): ProjectCriteria {
       advanced_text_search: {
         operator: filters.text_operator,
         search_field: filters.text_fields.map((field) => TEXT_FIELDS[field]).join(','),
-        search_text: text,
+        search_text: toSearchText(text, filters.text_operator),
       },
     }),
     ...(fiscal_years?.length && { fiscal_years }),

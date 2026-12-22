@@ -23,8 +23,8 @@ import {
   MODES,
   missingFrom,
   silentIn,
-  textOf,
 } from '../../../helpers/lookup-tools.js';
+import { textOf } from '../../../helpers/markdown.js';
 import { serve } from '../../../helpers/nih-source.js';
 
 useFakeClock();
@@ -116,7 +116,7 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'unknown_code',
       input: { activity_codes: ['Z9Z'] },
       recovery:
-        'Pick a suggested value, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search.',
+        'Pick a suggested value if this error has one, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search.',
     },
     {
       reason: 'ambiguous_code',
@@ -146,6 +146,12 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'invalid_range',
       input: { award_amount_min: 2, award_amount_max: 1 },
       recovery: 'Correct the range named in this error and call nihreporter_search_projects again.',
+    },
+    {
+      reason: 'invalid_text',
+      input: { text: '"tidal' },
+      recovery:
+        'Correct text as this error says and call nihreporter_search_projects again. nihreporter_list_reference topic text_search has the syntax.',
     },
     {
       reason: 'invalid_name',
@@ -245,7 +251,7 @@ const NIH_FAILURES = [
     code: JsonRpcErrorCode.Timeout,
     isRetryable: true,
     recovery:
-      'Repeat the same call. Pages already read are cached for an hour, so it picks up where it stopped.',
+      'Repeat the same call. Pages already read are cached for an hour. If it runs out again, ask for less at once: NIH is slowest on rows deep in a broad search.',
     arrange: always({ delayMs: Number.POSITIVE_INFINITY }),
   },
   {
@@ -261,7 +267,7 @@ const NIH_FAILURES = [
     code: JsonRpcErrorCode.ValidationError,
     isRetryable: false,
     recovery:
-      'NIH rejected the request without saying why. Call again with fewer values or filters. For a text search, check the syntax with nihreporter_list_reference topic text_search.',
+      'Correct the value if this error gives the reason NIH stated. Otherwise call again with fewer values or filters.',
     arrange: always({ status: 400, body: { message: 'Not a valid request.' } }),
   },
   {

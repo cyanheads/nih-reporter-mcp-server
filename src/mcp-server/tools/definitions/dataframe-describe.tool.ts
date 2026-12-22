@@ -9,7 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '@/config/server-config.js';
 import { canvasNotFound, getFundingStore } from '@/services/funding/funding-store.js';
 import { createCallBudget } from '@/services/reporter/call-budget.js';
-import { cell, inline } from '../markdown-text.js';
+import { cell, inline, table } from '../markdown-text.js';
 import { cohortSchema, renderCohort } from './analyze-funding.tool.js';
 
 export function buildDataframeDescribeTool({ canvasEnabled }: ToolGates) {
@@ -62,8 +62,18 @@ export function buildDataframeDescribeTool({ canvasEnabled }: ToolGates) {
 
     errors: [
       {
+        reason: 'canvas_busy',
+        code: JsonRpcErrorCode.RateLimited,
+        when: 'Too many calls are already waiting for the canvas.',
+        retryable: true,
+        recovery:
+          'Other calls are writing to this canvas. Call nihreporter_dataframe_describe again in a few seconds.',
+        thrownBy: 'service',
+      },
+      {
         reason: 'canvas_not_found',
         code: JsonRpcErrorCode.NotFound,
+        severity: 'notice',
         when: 'The canvas expired or never existed.',
         recovery:
           'Run nihreporter_analyze_funding again with the same filters and fact_limit 0 to stage the rows, then use the canvas_id it returns.',
@@ -112,13 +122,14 @@ export function buildDataframeDescribeTool({ canvasEnabled }: ToolGates) {
             '',
             `${inline(description)} **Rows:** ${row_count}`,
             '',
-            '| Column | Type | Description |',
-            '| --- | --- | --- |',
-            ...columns.map(
-              (column) =>
-                `| \`${column.name}\` | ${cell(column.type)} | ${cell(column.description)} |`,
+            ...table(
+              ['Column', 'Type', 'Description'],
+              columns.map((column) => [
+                `\`${column.name}\``,
+                cell(column.type),
+                cell(column.description),
+              ]),
             ),
-            '',
           ]),
           '### Cohorts',
           '',

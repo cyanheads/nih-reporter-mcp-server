@@ -68,7 +68,7 @@ describe('cohorts read back seven rows at a time', () => {
         canvas,
         { cohort_id, filters: [], matched_rows: 8, resumedFrom: null },
         rows,
-        ctx,
+        openCall(),
       );
     }
 
@@ -93,7 +93,7 @@ describe('cohorts read back seven rows at a time', () => {
       canvas,
       { cohort_id: 'a'.repeat(12), filters: [], matched_rows: 14, resumedFrom: null },
       Array.from({ length: 14 }, (_, index) => award(fundedRow(1001 + index, 1))),
-      ctx,
+      openCall(),
     );
     expect((await store.load(canvas, openCall())).rows.size).toBe(14);
   });

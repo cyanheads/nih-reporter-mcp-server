@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { setCanvas } from '@/services/canvas-accessor.js';
 import { fundedRows, paidBy } from '../../../fixtures/funded-rows.js';
 import { award } from '../../../helpers/award-rows.js';
+import { openCall } from '../../../helpers/calls.js';
 import { fundingStore, liveCanvases, useCanvas } from '../../../helpers/canvas.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
 import { analyze, buildFundingTools, failureOf, rowsOf } from '../../../helpers/funding-tools.js';
@@ -48,7 +49,7 @@ describe('with a canvas', () => {
         resumedFrom: null,
       },
       rows.slice(0, 14_998).map((row) => award(row)),
-      ctx,
+      openCall(),
     );
 
     const last = await analyze({

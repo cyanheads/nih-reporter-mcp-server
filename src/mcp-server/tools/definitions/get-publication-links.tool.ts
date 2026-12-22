@@ -18,11 +18,11 @@ import {
 } from '@/services/reporter/reporter-service.js';
 import { countInput } from '../count-input.js';
 import { awardRowSchema } from '../funding-output.js';
-import { clampedSchema, renderClamped } from '../input-notes.js';
-import { inline, integer, NOT_REPORTED } from '../markdown-text.js';
+import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
+import { inline, integer, NOT_REPORTED, yesNo } from '../markdown-text.js';
 import { optionalList } from '../optional-input.js';
 import { type ProjectId, parseProjectId } from '../project-id.js';
-import { type ProjectRow, projectRowSchema, toProjectRow } from '../project-record.js';
+import { contactOf, type ProjectRow, projectRowSchema, toProjectRow } from '../project-record.js';
 import { UPSTREAM_ERRORS } from '../upstream-errors.js';
 
 const NAME = 'nihreporter_get_publication_links';
@@ -93,7 +93,9 @@ const linkedGrantSchema = z
     latest_appl_id: z
       .number()
       .int()
-      .describe("The grant's latest application, which the other fields describe."),
+      .describe(
+        "The grant's latest application by NIH's count, which can be a supplement. The other fields describe it.",
+      ),
     latest_fiscal_year: z
       .number()
       .int()
@@ -300,7 +302,7 @@ function toLinkedGrant(
     latest_appl_id: appl_id,
     latest_fiscal_year: award?.fiscal_year ?? null,
     title: award?.title ?? null,
-    contact_pi: award?.investigators?.find((person) => person.is_contact)?.name ?? null,
+    contact_pi: award ? contactOf(award) : null,
     organization: award?.organization?.name ?? null,
     administering_ic: award?.administering_ic?.abbreviation ?? null,
   };
@@ -436,13 +438,14 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
     },
     enrichmentTrailer: {
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     errors: [
       {
         reason: 'one_direction_required',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'Both projects and pmids were given, or neither.',
         recovery:
           'Send projects or pmids, not both, and call nihreporter_get_publication_links again.',
@@ -450,6 +453,7 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
       {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'A project cannot be read, or a PMID is not a number, as with a PMCID.',
         recovery:
           'Send numeric PMIDs, or project numbers like R01CA240638. Find projects with nihreporter_search_projects.',
@@ -457,9 +461,9 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
       {
         reason: 'offset_beyond_window',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'The offset is past the last link RePORTER can page to.',
-        recovery:
-          'RePORTER serves only the newest 10,000 links of a grant. Lower the offset, or look up specific articles with the pmids input.',
+        recovery: `RePORTER serves only the newest ${integer.format(PUBLICATION_WINDOW)} links of a grant. Lower the offset, or look up specific articles with the pmids input.`,
       },
       ...UPSTREAM_ERRORS,
     ],
@@ -536,7 +540,7 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
           `- **Projects deferred:** ${deferred.length === 0 ? 'none' : deferred.map(inline).join(', ')}`,
           `- **Articles looked up:** ${articles.length === 0 ? 'none' : articles.length}`,
           `- **Unlinked PMIDs:** ${unlinked_pmids.length === 0 ? 'none' : unlinked_pmids.join(', ')}`,
-          `- **Truncated:** ${truncated ? 'yes' : 'no'}`,
+          `- **Truncated:** ${yesNo(truncated)}`,
           '',
           ...projects.flatMap(renderProjectLinks),
           ...articles.flatMap(renderArticle),

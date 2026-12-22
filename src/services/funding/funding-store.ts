@@ -28,6 +28,7 @@ import { appliedFiltersSchema } from '@/mcp-server/tools/input-notes.js';
 import type { AppliedFilter } from '@/mcp-server/tools/project-filters.js';
 import { getCanvas } from '@/services/canvas-accessor.js';
 import type { CallBudget } from '@/services/reporter/call-budget.js';
+import { reasonOf } from '@/services/reporter/reporter-service.js';
 import { countedApplIds } from './aggregate-awards.js';
 import {
   AWARD_YEAR_COLUMNS,
@@ -46,6 +47,24 @@ export const MAX_STAGED_ROWS = 100_000;
 
 /** The most rows the cohorts of one canvas hold between them. Cohorts over the same rows add none to the canvas, but each keeps its own list of them. */
 export const MAX_COHORT_ROWS = 2 * MAX_STAGED_ROWS;
+
+/** The most cohorts one canvas holds. A cohort that matched nothing adds no row, but every answer lists it with its filters. */
+export const MAX_COHORTS = 100;
+
+/** The most calls that wait for one canvas at a time. A waiting merge holds up to 5,000 rows. */
+const MAX_IN_LINE = 10;
+
+/**
+ * The most characters one query result may hold, some six times what 10,000 whole award-years do. Neither the row
+ * limit nor the engine's memory bounds a single value, and writing out a few hundred megabytes ends the process.
+ */
+const MAX_RESULT_CHARACTERS = 50_000_000;
+
+/** What a number, a boolean, or a null counts for in {@link MAX_RESULT_CHARACTERS}. */
+const SCALAR_CHARACTERS = 20;
+
+/** What each text takes besides itself, which is most of a long list of short ones. */
+const QUOTES_AND_COMMA = 3;
 
 /** Rows handed to the engine before other work gets a turn: a large table takes about a second to write. */
 const ROWS_PER_TURN = 500;
@@ -156,11 +175,11 @@ async function* unhurried<T>(rows: Iterable<T>): AsyncGenerator<T> {
   }
 }
 
-/** Waits in `queue` to be called. A caller that gives up first leaves the queue, so its turn is never spent on it. */
-function takeTurn(queue: (() => void)[], signal: AbortSignal): Promise<void> {
+/** Waits in `line` to be called. A caller that gives up first leaves the line, so no turn is spent on it. */
+function takeTurn(line: (() => void)[], signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const giveUp = () => {
-      queue.splice(queue.indexOf(start), 1);
+      line.splice(line.indexOf(start), 1);
       reject(signal.reason);
     };
     const start = () => {
@@ -172,7 +191,7 @@ function takeTurn(queue: (() => void)[], signal: AbortSignal): Promise<void> {
       return;
     }
     signal.addEventListener('abort', giveUp, { once: true });
-    queue.push(start);
+    line.push(start);
   });
 }
 
@@ -244,15 +263,50 @@ function rowKeys(columns: readonly string[]): string[] {
   });
 }
 
-/** The part of an engine message that helps fix the SQL. Nothing here can install an extension or read a file. */
+/**
+ * The part of an engine message that helps fix the SQL, on one line. Nothing here can install an extension or
+ * read a file. The engine also draws an arrow under a copy of the faulty line, of which the line number stays.
+ *
+ * It is taken apart line by line. The message quotes names from the SQL whole, and a pattern that looks for blanks
+ * before a line break takes time by the square of their number.
+ */
 function engineText(message: string): string {
-  return message
+  const advice = message.indexOf('Please try installing');
+  const lines = message
+    .slice(0, advice < 0 ? undefined : advice)
     .replace(/^Canvas query failed(?: to prepare)?: /, '')
-    .replace(/\s*Please try installing[\s\S]*$/, '')
-    .replace(/\nDid you mean "([^"]+)"[^\n]*/g, (line, name: string) =>
-      DENIED_TABLE_FUNCTIONS.has(name.toLowerCase()) ? '' : line,
-    )
-    .trim();
+    .split('\n');
+  const excerpt = lines.findIndex((line, index) => index > 0 && /^LINE \d+:/.test(line));
+  const said = lines
+    .slice(0, excerpt < 0 ? undefined : excerpt)
+    .filter((line) => {
+      const [, offered] = /^Did you mean "([^"]+)"/.exec(line) ?? [];
+      return !(offered && DENIED_TABLE_FUNCTIONS.has(offered.toLowerCase()));
+    })
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ');
+  const [, lineNumber = '1'] = /^LINE (\d+):/.exec(lines[excerpt] ?? '') ?? [];
+  return lineNumber === '1' ? said : `${said} (line ${lineNumber})`;
+}
+
+/** What is left of `characters` once `value` is written out. It stops early below zero. */
+function afterWriting(value: unknown, characters: number): number {
+  if (typeof value === 'string') return characters - value.length - QUOTES_AND_COMMA;
+  if (value === null || typeof value !== 'object') return characters - SCALAR_CHARACTERS;
+  let left = characters;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      left = afterWriting(item, left);
+      if (left < 0) break;
+    }
+    return left;
+  }
+  for (const [key, item] of Object.entries(value)) {
+    left = afterWriting(item, left - key.length);
+    if (left < 0) break;
+  }
+  return left;
 }
 
 /** Refusals whose own message says what to change, such as the function it names. */
@@ -265,7 +319,7 @@ const REFUSED_BY_NAME: ReadonlySet<unknown> = new Set([
 ]);
 
 /** Restates a failed query in this server's words. Undefined when the fault isn't in the SQL. */
-function sqlFailure(error: McpError): McpError | undefined {
+function sqlFailure(error: McpError, sql: string): McpError | undefined {
   const { binderMessage, reason, tableName } = error.data ?? {};
   const refused = (message: string, as: unknown = reason) =>
     validationError(message, { reason: as }, { cause: error });
@@ -284,7 +338,11 @@ function sqlFailure(error: McpError): McpError | undefined {
       return refused(`The SQL failed as it ran. ${engineText(error.message)}`);
     case 'non_select_statement':
       return refused(
-        "The SQL isn't one SELECT that can be parsed. A PIVOT has to list its values, as in ON column IN (value, ...).",
+        `The SQL isn't one SELECT that can be parsed.${
+          /\bPIVOT\b/i.test(sql)
+            ? ' A PIVOT has to list its values, as in ON column IN (value, ...).'
+            : ''
+        }`,
       );
     case 'sql_read_only':
       return refused('The SQL names a file or writes something. Only the staged tables are here.');
@@ -303,7 +361,7 @@ function sqlFailure(error: McpError): McpError | undefined {
 export class FundingStore {
   readonly #canvas: DataCanvas;
   /** Who waits for each canvas in use. An entry exists only while somebody holds that canvas. */
-  readonly #queues = new Map<string, (() => void)[]>();
+  readonly #lines = new Map<string, (() => void)[]>();
 
   constructor(canvas: DataCanvas) {
     this.#canvas = canvas;
@@ -327,7 +385,7 @@ export class FundingStore {
       return await this.#canvas.acquire(undefined, ctx, { signal: ctx.signal });
     } catch (error) {
       if (ctx.signal.aborted) throw requestCancelled('The caller cancelled this request.');
-      if (error instanceof McpError && error.data?.reason === 'canvas_capacity_exhausted') {
+      if (reasonOf(error) === 'canvas_capacity_exhausted') {
         throw rateLimited(
           'This server has as many live canvases as it can hold.',
           { reason: 'canvas_capacity_exhausted' },
@@ -395,22 +453,30 @@ export class FundingStore {
    * Adds rows to a cohort and returns what the canvas then holds. Merging the same rows twice changes nothing.
    * `cohorts` is written last, so a failure partway leaves the cohort unfinished and the next merge repairs it.
    *
-   * Only a cancellation stops it, not the call's deadline: the pages in hand are what the call spent its time on.
+   * The call's deadline ends only its wait for the canvas. A write that has begun goes on past it and stops for
+   * nothing but a cancellation: the pages in hand are what the call spent its time on.
    *
    * @param rows - In `appl_id` order, with no gap after `cohort.resumedFrom`.
-   * @throws {McpError} `canvas_full` before anything is written, or `canvas_not_found`.
+   * @throws {McpError} `canvas_full` before anything is written, `canvas_busy`, `deadline_exceeded` in line, or
+   *   `canvas_not_found`.
    */
   merge(
     canvas: CanvasInstance,
     cohort: IncomingCohort,
     rows: readonly AwardRow[],
-    ctx: Context,
+    call: CallBudget,
   ): Promise<StagedData> {
-    const { signal } = ctx;
-    return this.#exclusively(canvas, { ctx, signal }, 'deadline_exceeded', async () => {
+    const { signal } = call.ctx;
+    const work = async () => {
       const held = await this.#read(canvas, signal);
       const merged = mergeCohort(held, cohort, rows);
       if (!merged) return held;
+      if (merged.cohorts.size > MAX_COHORTS) {
+        throw validationError(
+          `This canvas already holds ${held.cohorts.size} cohorts, the most it can.`,
+          { reason: 'canvas_full', staged_rows: held.rows.size, limit: MAX_COHORTS },
+        );
+      }
       if (merged.rows.size > MAX_STAGED_ROWS) {
         throw validationError(
           `Staging this cohort would bring the canvas to ${merged.rows.size} rows, and it holds at most ${MAX_STAGED_ROWS}.`,
@@ -427,7 +493,8 @@ export class FundingStore {
       const counted = countedApplIds([...merged.rows.values()]);
       await this.#write(canvas, held, merged, cohort.cohort_id, counted, signal);
       return { ...merged, tables: countTables(merged, counted) };
-    });
+    };
+    return this.#exclusively(canvas, call, 'deadline_exceeded', work, signal);
   }
 
   /** Lists the tables a caller can query. */
@@ -488,7 +555,13 @@ export class FundingStore {
       try {
         result = await canvas.query(sql, { denySystemCatalogs: true, rowLimit, signal });
       } catch (error) {
-        throw (error instanceof McpError && sqlFailure(error)) || error;
+        throw (error instanceof McpError && sqlFailure(error, sql)) || error;
+      }
+      if (afterWriting(result.rows, MAX_RESULT_CHARACTERS) < 0) {
+        throw validationError(
+          `The result is too large to send: it holds more than ${MAX_RESULT_CHARACTERS / 1_000_000} million characters. Select fewer columns or rows, or aggregate.`,
+          { reason: 'sql_execution_error' },
+        );
       }
       const columns = rowKeys(result.columns);
       const [first] = result.rows;
@@ -511,25 +584,36 @@ export class FundingStore {
     return this.#canvas.drop(canvasId, ctx);
   }
 
-  /** Runs `work` once every earlier caller of the same canvas is done with it. */
-  #exclusively<T>(
+  /**
+   * Runs `work` once every earlier caller of the same canvas is done with it. `call` bounds the wait, and
+   * `workSignal` what comes after.
+   *
+   * @throws {McpError} `canvas_busy` when the line is full.
+   */
+  async #exclusively<T>(
     { canvasId }: CanvasInstance,
     call: Pick<CallBudget, 'ctx' | 'signal'>,
     onTimeout: 'deadline_exceeded' | 'query_timeout',
     work: () => Promise<T>,
+    workSignal = call.signal,
   ): Promise<T> {
-    return this.#attempt(call, onTimeout, async () => {
-      const queue = this.#queues.get(canvasId);
-      if (queue) await takeTurn(queue, call.signal);
-      else this.#queues.set(canvasId, []);
-      try {
-        return await work();
-      } finally {
-        const next = this.#queues.get(canvasId)?.shift();
-        if (next) next();
-        else this.#queues.delete(canvasId);
-      }
-    });
+    const line = this.#lines.get(canvasId);
+    if (!line) {
+      this.#lines.set(canvasId, []);
+    } else if (line.length < MAX_IN_LINE) {
+      await this.#attempt(call, onTimeout, () => takeTurn(line, call.signal));
+    } else {
+      throw rateLimited(`${MAX_IN_LINE} calls are already waiting for this canvas.`, {
+        reason: 'canvas_busy',
+      });
+    }
+    try {
+      return await this.#attempt({ ctx: call.ctx, signal: workSignal }, onTimeout, work);
+    } finally {
+      const next = this.#lines.get(canvasId)?.shift();
+      if (next) next();
+      else this.#lines.delete(canvasId);
+    }
   }
 
   /** Runs `work` and gives each failure the reason and wording the tools declare. */
@@ -551,7 +635,7 @@ export class FundingStore {
           { cause: error },
         );
       }
-      const reason = error instanceof McpError ? error.data?.reason : undefined;
+      const reason = reasonOf(error);
       if (reason === 'canvas_not_found') throw canvasNotFound(error);
       // An error with a reason was worded above. Any other is an engine fault, whose text is for the logs.
       if (reason !== undefined) throw error;

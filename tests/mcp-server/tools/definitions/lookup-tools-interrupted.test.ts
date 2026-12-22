@@ -23,7 +23,8 @@ import {
   pageOf,
   useFakeNih,
 } from '../../../helpers/fake-nih.js';
-import { TOOLS, textOf } from '../../../helpers/lookup-tools.js';
+import { TOOLS } from '../../../helpers/lookup-tools.js';
+import { textOf } from '../../../helpers/markdown.js';
 import { serve } from '../../../helpers/nih-source.js';
 
 useFakeClock();

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { FULL_RECORD, FULL_SOURCE_ROW } from '../../../fixtures/full-project.js';
-import { contractYear, grantYear, person } from '../../../fixtures/lookup-rows.js';
+import { contractYear, grantYear, organization, person } from '../../../fixtures/lookup-rows.js';
 import type { SourceProject } from '../../../fixtures/source-rows.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
@@ -18,12 +18,19 @@ const nih = useFakeNih();
 
 const lead = person('Quillon', 'Marrowby', 99_000_001);
 
-/** Three years of one grant, the last of them with a supplement that has the highest appl_id. */
+/**
+ * Three years of one grant, the last of them with a supplement that has the highest appl_id. After the first, it
+ * moved to another organization and investigator.
+ */
 const HISTORY = [
   grantYear(10_200_001, 'R01CA900200', 2021, {
     award_amount: 400_000,
     award_type: '1',
-    principal_investigators: [lead],
+    organization: organization('WESTERMOOR COLLEGE', '9900002'),
+    principal_investigators: [
+      person('Quillon', 'Marrowby', 99_000_001, { isContact: false }),
+      person('Wren', 'Tolliver', 99_000_002),
+    ],
     project_num: '1R01CA900200-01',
   }),
   grantYear(10_200_002, 'R01CA900200', 2022, {
@@ -139,6 +146,8 @@ describe('a grant', () => {
         is_active: true,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
+        contact_pi: 'Quillon Marrowby',
       },
       {
         fiscal_year: 2023,
@@ -149,6 +158,8 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
+        contact_pi: 'Quillon Marrowby',
       },
       {
         fiscal_year: 2022,
@@ -159,6 +170,8 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
+        contact_pi: 'Quillon Marrowby',
       },
       {
         fiscal_year: 2021,
@@ -169,6 +182,8 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        organization: 'WESTERMOOR COLLEGE',
+        contact_pi: 'Wren Tolliver',
       },
     ]);
     // 400,000 + 410,000 + 50,000, and the middle one of the three.

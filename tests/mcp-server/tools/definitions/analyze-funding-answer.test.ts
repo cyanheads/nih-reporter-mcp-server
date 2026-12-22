@@ -134,6 +134,25 @@ describe('the subproject rule', () => {
   });
 });
 
+describe('whether subprojects are in the set', () => {
+  it.each([
+    { name: 'text', input: { text: 'tides' }, includes: true },
+    { name: 'a category', input: { spending_categories: ['132'] }, includes: true },
+    { name: 'any other filter', input: FY2024, includes: false },
+  ])('is among the filters of the cohort: $name', async ({ includes, input }) => {
+    nih.projects([fundedRow(1001, 10)]);
+    const { cohort, text } = await analyze(input);
+    expect(cohort.filters.at(-1)).toEqual({
+      filter: 'include_subprojects',
+      values: [String(includes)],
+    });
+    expect(text).toContain(`include_subprojects: ${includes}`);
+    expect(nih.requests.at(-1)?.body.criteria).toMatchObject(
+      includes ? {} : { exclude_subprojects: true },
+    );
+  });
+});
+
 describe('the union of cohorts', () => {
   it('counts what they share once, median and breakdowns included', async () => {
     nih.projects(
@@ -280,6 +299,30 @@ describe('breakdowns', () => {
   });
 });
 
+describe('truncated', () => {
+  const at = (applId: number, fiscal_year: number) => fundedRow(applId, 10, { fiscal_year });
+
+  it('names each list that was cut', async () => {
+    nih.projects([at(1001, 2021), at(1002, 2022), at(1003, 2023)]);
+    const one = await analyze({ agencies: ['NCI'], fact_limit: 1 });
+    expect(one.truncated).toBe(true);
+    expect(one.text).toContain('**Truncated:** yes: award-years');
+    const both = await analyze({ agencies: ['NCI'], fact_limit: 1, group_limit: 2 });
+    expect(both.text).toContain('**Truncated:** yes: award-years, by fiscal_year');
+  });
+
+  it('is not set by award-years that the caller asked to leave out', async () => {
+    nih.projects([at(1001, 2021), at(1002, 2022), at(1003, 2023)]);
+    const answer = await analyze({ agencies: ['NCI'], fact_limit: 0 });
+    expect(answer).toMatchObject({ award_years: [], totals: { award_years: 3 }, truncated: false });
+    expect(answer.text).toContain('**Truncated:** no');
+    expect(answer.text).toContain('### Award-years (0 of 3 listed)');
+    expect((await analyze({ agencies: ['NCI'], fact_limit: 0, group_limit: 2 })).truncated).toBe(
+      true,
+    );
+  });
+});
+
 describe('what is listed and what is staged', () => {
   it('lists the lowest appl_ids, and stages the rows once there are more than it lists', async () => {
     nih.projects(fundedRows(1001, 3, 10));
@@ -352,6 +395,9 @@ describe('a cohort with nothing to add up', () => {
   it('has zero award-years and null amounts when nothing matched', async () => {
     nih.projects([]);
     const answer = await analyze(FY2024);
+    // The notice at the end does say what to do next, so this must not deny it.
+    expect(answer.guidance).toBeNull();
+    expect(answer.text).toContain('**Guidance:** none, since every row has been read');
     expect(answer.totals).toEqual({
       active_award_amount: null,
       active_award_years: 0,
@@ -397,6 +443,24 @@ describe('a cohort with nothing to add up', () => {
     expect(dollarsBy(answer)).toEqual([
       ['9900001', 30],
       [null, null],
+    ]);
+  });
+});
+
+describe('the title of an award', () => {
+  it('is in the listed rows and in SQL, so that a project can be named', async () => {
+    nih.projects([
+      fundedRow(1001, 10, { project_title: 'Tides and\n  time' }),
+      fundedRow(1002, 20, { project_title: null }),
+    ]);
+    const answer = await analyze({ ...FY2024, canvas_id: undefined, fact_limit: 1 });
+    expect(answer.award_years[0]).toMatchObject({ appl_id: 1001, title: 'Tides and time' });
+    expect(answer.text).toContain('Tides and time');
+    expect(
+      await rowsOf(canvasOf(answer), 'SELECT appl_id, title FROM award_years ORDER BY appl_id'),
+    ).toEqual([
+      { appl_id: 1001, title: 'Tides and time' },
+      { appl_id: 1002, title: null },
     ]);
   });
 });

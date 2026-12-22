@@ -21,12 +21,13 @@ import {
   renderAppliedFilters,
   renderClamped,
   renderCodeResolution,
+  renderNotice,
   renderUnmatchedValues,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
-import { parseInvestigatorName } from '../investigator-name.js';
-import { inline, integer, NOT_REPORTED } from '../markdown-text.js';
+import { MAX_PROFILE_ID, parseInvestigatorName } from '../investigator-name.js';
+import { integer, NOT_REPORTED } from '../markdown-text.js';
 import { blankAsUnset, listWithDefault, optionalList, optionalText } from '../optional-input.js';
 import {
   type AppliedFilter,
@@ -69,9 +70,6 @@ const SORT_FIELDS: Record<Exclude<(typeof SORTS)[number], 'relevance'>, string> 
 
 const SORT_ORDERS = ['asc', 'desc'] as const;
 
-/** The source reads ids into 32 bits. */
-const MAX_PROFILE_ID = 2_147_483_647;
-
 const limitInput = countInput({
   name: 'limit',
   default: 10,
@@ -84,6 +82,8 @@ interface PageFacts {
   filters: ProjectFilters;
   hasName: boolean;
   includesSubprojects: boolean;
+  /** Whether rows come before or after this page. */
+  isOneOfSeveral: boolean;
   isStrict: boolean;
   offset: number;
   rowCount: number;
@@ -108,8 +108,17 @@ function emptyResultAdvice({ filters, hasName }: PageFacts): string {
 }
 
 function noticesFor(facts: PageFacts): string[] {
-  const { filters, includesSubprojects, isStrict, offset, rowCount, total, unmatched, yearsHeld } =
-    facts;
+  const {
+    filters,
+    includesSubprojects,
+    isOneOfSeveral,
+    isStrict,
+    offset,
+    rowCount,
+    total,
+    unmatched,
+    yearsHeld,
+  } = facts;
   const notices: string[] = [];
   if (total === 0) notices.push(emptyResultAdvice(facts));
   else if (offset >= total) notices.push(`Offset ${offset} is past the last of ${total} rows.`);
@@ -131,8 +140,10 @@ function noticesFor(facts: PageFacts): string[] {
       "Subproject amounts are already inside their parent's amount. Don't add these rows up.",
     );
   }
-  if (offset > 0 && !isStrict) {
-    notices.push('This sort has no guaranteed tie-break. Use sort "appl_id" to walk a full set.');
+  if (isOneOfSeveral && !isStrict) {
+    notices.push(
+      'Paging on in this sort can repeat some rows and miss others. Use sort "appl_id" to walk a full set.',
+    );
   }
   return notices;
 }
@@ -226,13 +237,14 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       code_resolution: { render: renderCodeResolution },
       unmatched_values: { render: renderUnmatchedValues },
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     errors: [
       {
         reason: 'no_filters',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'No filter was given, which would match every award.',
         recovery:
           'Add at least one filter such as text, agencies, or fiscal_years, then call nihreporter_search_projects again.',
@@ -241,14 +253,16 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'unknown_code',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'RePORTER holds no award under a code in any year.',
         recovery:
-          'Pick a suggested value, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search.',
+          'Pick a suggested value if this error has one, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search.',
         thrownBy: 'service',
       },
       {
         reason: 'ambiguous_code',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'An institute code is one of several under one institute, and RePORTER filters only by the whole.',
         recovery:
           'Send the parent abbreviation named in this error if the wider set is acceptable. To keep one code only, pick rows by administering_ic.code. nihreporter_list_reference topic ics shows how codes map.',
@@ -257,6 +271,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'too_many_unlisted_codes',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'More than five values have to be looked up at RePORTER, study sections included.',
         recovery:
           'Send at most five unlisted codes per call. List known ones with nihreporter_list_reference.',
@@ -265,6 +280,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'A value in project_nums is not a grant number.',
         recovery:
           'Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project.',
@@ -273,6 +289,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'conflicting_filters',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'Two inputs cannot be combined, or one needs another that is missing.',
         recovery:
           'Drop the input named in this error, or add the one it needs, and call nihreporter_search_projects again. For projects not yet ended in a fiscal year, keep fiscal_years and set date_filters field project_end from today.',
@@ -280,14 +297,25 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'invalid_range',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'A range is empty, open at both ends, or given twice.',
         recovery:
           'Correct the range named in this error and call nihreporter_search_projects again.',
         thrownBy: 'service',
       },
       {
+        reason: 'invalid_text',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'text has no one reading, as with an open quote or an operator that joins nothing.',
+        recovery:
+          'Correct text as this error says and call nihreporter_search_projects again. nihreporter_list_reference topic text_search has the syntax.',
+        thrownBy: 'service',
+      },
+      {
         reason: 'invalid_name',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'pi_name holds no letter.',
         recovery:
           'Send a name such as "Last, First", or a last name alone, and call nihreporter_search_projects again.',
@@ -296,6 +324,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       {
         reason: 'offset_beyond_window',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'The offset is past the last row RePORTER can page to.',
         recovery:
           'Narrow with fiscal_years, agencies, or activity_codes, or use nihreporter_analyze_funding for totals over the full set.',
@@ -371,6 +400,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         filters,
         hasName: name !== undefined,
         includesSubprojects: include_subprojects,
+        isOneOfSeveral: offset > 0 || rows.length < total,
         isStrict: sort === 'appl_id',
         offset,
         rowCount: rows.length,

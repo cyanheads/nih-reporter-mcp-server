@@ -124,8 +124,17 @@ describe('the values', () => {
     expect(tableOf(answer)).toEqual([
       '| day | project_start | is_active | big | tenth | price | list | nested | pairs | blank | org_name |',
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-      '| 2024-02-29 | 2021-12-01 | not reported | 9007199254740993 | 0.1 | 12.50 | [1,2] | {"ic":"NCI","paid":[150,50]} | [{"key":"NIA","value":7}] |  | not reported |',
+      '| 2024-02-29 | 2021-12-01 | NULL | 9007199254740993 | 0.1 | 12.50 | [1,2] | {"ic":"NCI","paid":[150,50]} | [{"key":"NIA","value":7}] |  | NULL |',
     ]);
+  });
+
+  it('are NULL where the query made them so, which says nothing about what NIH reported', async () => {
+    const answer = await select(
+      'SELECT SUM(award_amount) FILTER (WHERE fiscal_year = 1999) AS earlier FROM award_years',
+    );
+    expect(answer.rows).toEqual([{ earlier: null }]);
+    expect(answer.text).toContain('| NULL |');
+    expect(answer.text).not.toContain('not reported');
   });
 
   it('are booleans where the column is one', async () => {

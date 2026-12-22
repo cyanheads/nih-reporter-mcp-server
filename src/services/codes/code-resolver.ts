@@ -141,15 +141,22 @@ function readSpendingCategory(value: string): Reading {
   return { kind: successor ? 'listed' : 'unlisted', sentAs: String(id) };
 }
 
-/** What the bracket that ends a study section's name starts with: `[ZRG1-EMNR-W(10)B]` is `ZRG1`. */
-const BRACKETED_CODE = /\[([A-Z0-9]+)[^\]]*\]$/;
-
 /** The same start on a panel number with no bracket, such as `ZCA1-SRB-K(O2)` or `ZRG1 MCST-M (81)`. */
 const PANEL_CODE = /^(Z[A-Z]{2}\d(?= )|[A-Z0-9]+(?=[-(]\S*$))/;
 
+/**
+ * What the bracket that ends a study section's name starts with: `[ZRG1-EMNR-W(10)B]` is `ZRG1`. The bracket is
+ * found first, because one pattern for the whole takes time by the square of a length nobody limits.
+ */
+function bracketedCode(text: string): string | undefined {
+  const open = text.lastIndexOf('[');
+  if (open < 0 || !text.endsWith(']')) return;
+  return /^[A-Z0-9]+/.exec(text.slice(open + 1))?.[0];
+}
+
 function readStudySection(value: string): Reading {
   const text = fold(value);
-  const code = BRACKETED_CODE.exec(text)?.[1] ?? PANEL_CODE.exec(text)?.[1] ?? text;
+  const code = bracketedCode(text) ?? PANEL_CODE.exec(text)?.[1] ?? text;
   return { kind: 'unlisted', sentAs: code };
 }
 

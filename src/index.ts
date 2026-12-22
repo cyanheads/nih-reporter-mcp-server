@@ -5,7 +5,7 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { applyCanvasDefault, getServerConfig, readToolGates } from '@/config/server-config.js';
+import { applyCanvasDefaults, getServerConfig, readToolGates } from '@/config/server-config.js';
 import { serverInstructions } from '@/mcp-server/server-instructions.js';
 import { buildTools } from '@/mcp-server/tools/build-tools.js';
 import { setCanvas } from '@/services/canvas-accessor.js';
@@ -15,7 +15,7 @@ import {
 } from '@/services/reporter/reporter-service.js';
 
 // createApp() reads the canvas variable this writes, so it comes first.
-applyCanvasDefault();
+applyCanvasDefaults();
 const gates = readToolGates();
 
 await createApp({

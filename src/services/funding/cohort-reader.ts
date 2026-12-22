@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
-import { McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { type McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { integer } from '@/mcp-server/tools/markdown-text.js';
 import type { AppliedFilter } from '@/mcp-server/tools/project-filters.js';
 import type { CallBudget } from '@/services/reporter/call-budget.js';
@@ -14,6 +14,7 @@ import {
   getReporterService,
   MAX_PAGE_ROWS,
   PROJECT_WINDOW,
+  reasonOf,
 } from '@/services/reporter/reporter-service.js';
 import { canonicalJson } from '@/services/reporter/response-cache.js';
 import type { ProjectCriteria } from '@/services/reporter/types.js';
@@ -63,11 +64,9 @@ const WITHOUT_CANVAS: ReadonlyMap<unknown, string> = new Map([
   ['canvas_unavailable', "this deployment can't run a canvas"],
   ['canvas_capacity_exhausted', 'this server already has as many live canvases as it can hold'],
   ['canvas_not_found', 'the canvas expired during this call'],
+  ['canvas_busy', 'other calls were already waiting for the canvas'],
+  ['deadline_exceeded', 'the canvas stayed busy until this call ran out of time'],
 ]);
-
-function reasonOf(error: unknown): unknown {
-  return error instanceof McpError ? error.data?.reason : undefined;
-}
 
 function tooLarge(matchedRows: number, reachable: number): McpError {
   return validationError(
@@ -220,7 +219,7 @@ export async function readCohort(
         canvas,
         { cohort_id: cohortId, filters, matched_rows: read.total, resumedFrom },
         rows,
-        call.ctx,
+        call,
       );
       return { ...settled, restarted, stoppedBy, ...fromCanvas(canvas, data, cohortId) };
     } catch (error) {

@@ -34,6 +34,7 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 - **Don't compare the current fiscal year with a finished one.** It runs from October to September and is still being awarded.
 - **"What did NCI spend" is not "what does NCI administer".** For the first, set `agencies` to NCI with `agency_role` "funding", group by `funding_ic`, and read NCI's own row. The default filter follows the institute that administers an award, so it misses what NCI paid into other institutes' awards.
 - **An investigator's total is the full amount of every award that names them.** RePORTER publishes no share per person. Say "awards naming", not "received".
+- **A center's subprojects can add up to more than its own award.** When `subprojects_counted` is above zero, say that the total follows the subprojects.
 - **A split total needs proof.** When a set was too large and you split it, `staged.rows` must equal the `matched_rows` in the original error before you quote the combined figure.
 
 ### Before naming a person, an organization, or a grant's history
@@ -42,10 +43,15 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 - **A university can be filed under another name.** Read `unmatched_values`, and check `organization` on a few rows, before comparing institutions. A campus may sit under its system's name, and `&` doesn't match `AND`.
 - **A grant can change activity code and keep its serial number.** Read `related_projects` before saying when a grant began or what it received in all. K99 to R00 is the common case.
 
+### Before calling awards new
+
+- **Type 1 means new only outside NIH's own labs.** Intramural projects (`ZIA`, `ZIC`) carry it in every year. Leave them out by `activity_code`, or compare the project numbers of two years.
+
 ### Before reporting an absence
 
 - **"No record" never means "never funded".** RePORTER gives the same answer for a mistyped number, an unfunded application, and a number that never existed.
 - **A missing link isn't evidence of no NIH support**, and a link isn't proof that the grant paid for the work. Center grants carry thousands of links, of which only the newest 10,000 can be read.
+- **An award can hold every word and still not match.** All the words have to meet in its title, its abstract, or its indexed terms. Before calling a topic unfunded, try fewer words or `text_operator` "or".
 - **Spending categories have gaps.** NIH assigns them to its own awards only, from FY2008, and only after a year closes. A year with no categorized award can mean missing data, not zero funding.
 - **A center usually matches a category or a topic through its subprojects.** Set `include_subprojects` when listing what a category or topic funds. nihreporter_analyze_funding already accounts for this.
 
@@ -61,4 +67,4 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 
 **A large set.** nihreporter_analyze_funding reads about 5,000 rows a call. Repeat the same call with the `canvas_id` it returned until `complete` is true. Above 15,000 rows, split by fiscal year, then by agency, and pass one `canvas_id` to every slice. Overlapping slices are safe: a row is counted once however often it is read. Totals for the union are in `staged.combined_totals`. A server whose nihreporter_analyze_funding takes no `canvas_id` has no SQL either: it totals at most 5,000 rows, so split by fiscal year or agency and report each total by itself.
 
-**SQL.** The `canvas_id` is in the `staged` block. Call nihreporter_dataframe_describe with it for tables and columns before writing a query, then nihreporter_dataframe_query. `award_years` holds only rows that count, so a plain `SUM(award_amount)` is right. Use `award_year_ics` for what each institute paid. Reuse the `canvas_id` to put more cohorts beside the first. The tables expire with the canvas.
+**SQL.** The `canvas_id` is in the `staged` block. Call nihreporter_dataframe_describe with it for tables and columns before writing a query, then nihreporter_dataframe_query. `award_years` holds only rows that count, so a plain `SUM(award_amount)` is right. Use `award_year_ics` for what each institute paid. Rows carry the project title and no investigator names. Reuse the `canvas_id` to put more cohorts beside the first. The tables expire with the canvas.

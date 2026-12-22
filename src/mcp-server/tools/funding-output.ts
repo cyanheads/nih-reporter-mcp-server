@@ -200,7 +200,7 @@ export function renderBreakdown(breakdown: BreakdownOutput): string[] {
       ],
       groups.map((group) => [
         cell(group.key),
-        cell(group.label),
+        group.label === null ? 'none' : cell(group.label),
         String(group.award_years),
         String(group.projects),
         String(group.award_years_without_amount),

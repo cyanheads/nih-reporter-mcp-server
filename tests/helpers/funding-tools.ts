@@ -16,7 +16,7 @@ import type { UnmatchedValue } from '@/mcp-server/tools/project-filters.js';
 import type { CodeResolution } from '@/services/codes/code-resolver.js';
 import type { SourceProject } from '../fixtures/source-rows.js';
 import { type NihResponder, pageOf } from './fake-nih.js';
-import { readBack } from './markdown.js';
+import { textOf } from './markdown.js';
 
 /** A deployment with everything on. */
 export const ALL_ON: ToolGates = {
@@ -72,9 +72,8 @@ type InputOf<Tool extends AnyTool> = z.input<Tool['input']>;
 
 async function send(tool: AnyTool, input: object, context: MockContextOptions = {}) {
   const { content, structuredContent } = await runToolContract(tool, input as never, { context });
-  const blocks = content.map((block) => (block.type === 'text' ? block.text : ''));
   const { error, ...answer } = structuredContent as { error?: ToolError };
-  return { answer: { ...answer, text: readBack(blocks.join('\n')) }, error };
+  return { answer: { ...answer, text: textOf({ content }) }, error };
 }
 
 /** An answer. A call that fails instead throws, naming the reason. */

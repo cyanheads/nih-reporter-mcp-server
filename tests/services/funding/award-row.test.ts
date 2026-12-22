@@ -28,6 +28,7 @@ const FULL_AWARD_ROW: AwardRow = {
   core_project_num: 'P30AG900077',
   project_num: '5P30AG900077-12',
   subproject_id: '5417',
+  title: 'Tidal memory in invented molluscs',
   fiscal_year: 2023,
   agency_code: 'NIH',
   administering_ic: 'NIA',
@@ -65,6 +66,7 @@ const EMPTY_AWARD_ROW: AwardRow = {
   core_project_num: null,
   project_num: null,
   subproject_id: null,
+  title: null,
   fiscal_year: 1990,
   agency_code: null,
   administering_ic: null,
@@ -185,6 +187,10 @@ describe('toAwardRow', () => {
     { source: '2024-02-14T23:59:59-08:00', date: '2024-02-14' },
     { source: '2024-02-14', date: '2024-02-14' },
     { source: 'pending', date: null },
+    // DuckDB refuses a day that no calendar has, and the whole table with it.
+    { source: '2024-13-45T00:00:00', date: null },
+    { source: '2023-02-29', date: null },
+    { source: '2024-02-29', date: '2024-02-29' },
   ])('cuts the timestamp $source to $date', ({ source, date }) => {
     expect(
       mapped({ budget_end: source, project_end_date: source, project_start_date: source }),
@@ -251,15 +257,15 @@ describe('include_fields', () => {
     ]);
   });
 
-  it('asks a read that will be totalled for no narrative and nobody by name', () => {
-    expect(AWARD_ROW_FIELDS).toHaveLength(20);
+  it('asks a read that will be totalled for titles, but for no other text and nobody by name', () => {
+    expect(AWARD_ROW_FIELDS).toHaveLength(21);
+    expect(AWARD_ROW_FIELDS).toContain('ProjectTitle');
     for (const field of [
       'AbstractText',
       'PhrText',
       'PrefTerms',
       'PrincipalInvestigators',
       'ProgramOfficers',
-      'ProjectTitle',
       'Terms',
     ]) {
       expect(AWARD_ROW_FIELDS).not.toContain(field);
@@ -280,6 +286,7 @@ describe('staged columns', () => {
       ['core_project_num', 'VARCHAR', true],
       ['project_num', 'VARCHAR', true],
       ['subproject_id', 'VARCHAR', true],
+      ['title', 'VARCHAR', true],
       ['fiscal_year', 'INTEGER', false],
       ['agency_code', 'VARCHAR', true],
       ['administering_ic', 'VARCHAR', true],
@@ -337,9 +344,9 @@ describe('staged columns', () => {
     );
   });
 
-  it('carries no title, name, or abstract into a row that can be staged', () => {
+  it('carries no name, abstract, or term into a row that can be staged', () => {
     const staged = JSON.stringify(toAwardRow(UpstreamProjectSchema.parse(FULL_SOURCE_ROW)));
-    for (const narrative of ['Tidal memory', 'Quarrowby', 'Vantorrel', 'summary', 'Molluscs']) {
+    for (const narrative of ['Quarrowby', 'Vantorrel', 'summary', 'Molluscs']) {
       expect(staged).not.toContain(narrative);
     }
   });

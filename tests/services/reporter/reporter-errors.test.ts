@@ -188,6 +188,29 @@ describe('upstream failures', () => {
   );
 });
 
+describe('a rejection', () => {
+  it('passes on the reason NIH states', async () => {
+    const error = await errorFrom({ status: 400, body: ['Invalid org name', 'Invalid state'] });
+    expect(error.message).toBe(
+      'NIH RePORTER rejected the request (HTTP 400): Invalid org name; Invalid state.',
+    );
+    expect(error.data).toEqual({
+      reason: 'upstream_rejected',
+      status: 400,
+      stated_reasons: ['Invalid org name', 'Invalid state'],
+    });
+  });
+
+  it.each([[[]], [[7]], [{ errors: ['Invalid org name'] }], ['["Invalid']])(
+    'states none when the body is %j',
+    async (body) => {
+      const error = await errorFrom({ status: 400, body });
+      expect(error.message).toBe('NIH RePORTER rejected the request (HTTP 400).');
+      expect(error.data).toEqual({ reason: 'upstream_rejected', status: 400 });
+    },
+  );
+});
+
 describe('retries', () => {
   it('waits one second, then two, and stays 1,100 ms behind the last start', async () => {
     await errorFrom({ status: 503 });

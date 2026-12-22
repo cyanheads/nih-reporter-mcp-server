@@ -17,13 +17,14 @@ import * as spendingCategories from '@/data/spending-categories.js';
 import * as usStates from '@/data/us-states.js';
 import { MAX_CHECKED_VALUES } from '@/services/codes/code-resolver.js';
 import { ROWS_PER_CALL } from '@/services/funding/cohort-reader.js';
+import { MAX_STAGED_ROWS } from '@/services/funding/funding-store.js';
 import {
   MAX_PAGE_ROWS,
   PROJECT_WINDOW,
   PUBLICATION_WINDOW,
 } from '@/services/reporter/reporter-service.js';
 import { countInput } from '../count-input.js';
-import { clampedSchema, renderClamped } from '../input-notes.js';
+import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
 import { cell, inline, integer } from '../markdown-text.js';
 import { optionalText } from '../optional-input.js';
 
@@ -114,7 +115,12 @@ const CODE_LISTS: Record<CodeTopic, CodeList> = {
   award_types: {
     source: awardTypes.SOURCE,
     asOf: awardTypes.AS_OF,
-    entries: awardTypes.AWARD_TYPES.map(({ code, name }) => ({ code, name, details: null })),
+    entries: awardTypes.AWARD_TYPES.map(({ code, name }) => ({
+      code,
+      name,
+      details:
+        code === '1' ? 'Intramural projects, such as ZIA and ZIC, carry it in every year.' : null,
+    })),
   },
   funding_mechanisms: {
     source: fundingMechanisms.SOURCE,
@@ -171,11 +177,11 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
   return {
     text_search: `How nihreporter_search_projects and nihreporter_analyze_funding read \`text\`:
 
-- **Where:** titles, abstracts, and the terms NIH indexes each award under. \`text_fields\` narrows that to \`title\`, \`abstract\`, or \`terms\`.
+- **Where:** titles, abstracts, and the terms NIH indexes each award under. \`text_fields\` narrows that to \`title\`, \`abstract\`, or \`terms\`. Each is judged by itself: the words have to meet in one of them, and NOT rules a word out of that one only, so an award can still match on its title when its abstract holds the word.
 - **\`text_operator: "and"\`**, the default: every word has to be there.
 - **\`text_operator: "or"\`**: any one of the words is enough.
-- **\`text_operator: "advanced"\`**: AND, OR, NOT, and parentheses in \`text\` are operators, as in \`("base editing" OR "prime editing") AND NOT retina\`.
-- **Phrases:** double quotes keep words together, as in \`"electronic health record"\`.
+- **\`text_operator: "advanced"\`**: AND, OR, NOT, and parentheses in \`text\` are operators, as in \`("base editing" OR "prime editing") AND NOT retina\`. AND goes before OR, and words side by side have AND between them. NOT follows a word, a phrase, or AND.
+- **Phrases:** double quotes keep words together, as in \`"electronic health record"\`. A word with punctuation inside it, such as \`COVID-19\` or \`HIV/AIDS\`, is a phrase without them.
 - **People and places:** \`text\` doesn't search names. Organizations go in \`org_names\`. Investigators go in \`pi_name\` on nihreporter_search_projects or nihreporter_get_pi_portfolio; nihreporter_analyze_funding has no investigator input.
 - **Too few hits:** try \`or\`, fewer words, or drop the narrowest other filter.`,
 
@@ -212,7 +218,7 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
         : `nihreporter_analyze_funding totals up to ${integer.format(ROWS_PER_CALL)} rows. Narrow a larger set by fiscal year or agency, and report each result separately.`
     }${
       canvasEnabled
-        ? '\n- **Staged rows:** a canvas holds up to 100,000 award-years. List its tables with nihreporter_dataframe_describe and query them with nihreporter_dataframe_query.'
+        ? `\n- **Staged rows:** a canvas holds up to ${integer.format(MAX_STAGED_ROWS)} award-years. List its tables with nihreporter_dataframe_describe and query them with nihreporter_dataframe_query.`
         : ''
     }
 - **Publication links:** the newest ${integer.format(PUBLICATION_WINDOW)} of a grant.
@@ -323,7 +329,7 @@ export function buildListReferenceTool(gates: ToolGates) {
     },
     enrichmentTrailer: {
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     handler({ filter, limit: requested, offset, topic }, ctx) {
@@ -374,7 +380,9 @@ export function buildListReferenceTool(gates: ToolGates) {
           '',
           ...(text === null ? [] : [text, '']),
           ...(entries.length > 0 ? [...renderEntries(entries), ''] : []),
-          `**Entries:** ${entries.length} of ${total}. **Next offset:** ${next_offset ?? 'none'}.`,
+          text === null
+            ? `**Entries:** ${entries.length} of ${total}. **Next offset:** ${next_offset ?? 'none'}.`
+            : `**Entries:** ${total}, since this topic is text. **Next offset:** ${next_offset ?? 'none'}.`,
           `**Source:** ${inline(source)}, as of ${inline(as_of)}.`,
         ].join('\n'),
       },

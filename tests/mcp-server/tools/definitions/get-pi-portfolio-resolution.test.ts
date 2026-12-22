@@ -95,6 +95,22 @@ describe('a name resolves', () => {
     }
   });
 
+  it('and points past the most candidates one call can list', async () => {
+    serve(nih, {
+      projects: [
+        naming(10_900_001, [wren]),
+        ...Array.from({ length: 119 }, (_, index) =>
+          naming(10_900_100 + index, [person('Wrenna', 'Tolliver', 700 + index)]),
+        ),
+      ],
+    });
+    const answer = await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_limit: 500 });
+    expect(answer).toMatchObject({ status: 'resolved', candidate_count: 120, truncated: true });
+    expect(answer.guidance).toContain('119 others match in part, and candidates lists 99 of them.');
+    expect(answer.guidance).not.toContain('Raise candidate_limit');
+    expect(answer.guidance).toContain('No call lists more than 100');
+  });
+
   it('when nobody has it exactly and one person has it in part, with a warning', async () => {
     serve(nih, {
       projects: [naming(10_900_001, [person('Wren', 'Tolliver', 501, { middle: 'Ada' })])],
@@ -240,7 +256,24 @@ describe('a name is ambiguous', () => {
       count: 5,
       truncated: true,
     });
-    expect(answer.guidance).toContain('candidate_limit');
+    expect(answer.guidance).toContain(
+      'Only the first 2 are listed. Raise candidate_limit to see the rest.',
+    );
+  });
+
+  it('with more of them than any call lists, and says how to get to the others', async () => {
+    serve(nih, {
+      projects: Array.from({ length: 101 }, (_, index) =>
+        naming(10_900_001 + index, [person('Wren', 'Tolliver', 600 + index)]),
+      ),
+    });
+    const answer = await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_limit: 100 });
+    expect(answer.candidates).toHaveLength(100);
+    expect(answer).toMatchObject({ candidate_count: 101, truncated: true });
+    expect(answer.guidance).not.toContain('Raise candidate_limit');
+    expect(answer.guidance).toContain(
+      'Only the first 100 are listed. No call lists more than 100, so add a first name, org_name, or fiscal_years to reach the others.',
+    );
   });
 
   it('until the caller picks a profile id', async () => {
@@ -321,8 +354,9 @@ describe('a name on more rows than are read', () => {
     for (const way of ['first name', 'org_name', 'fiscal_years']) {
       expect(answer.guidance).toContain(way);
     }
+    // Subprojects are among the rows this counted, and a search leaves them out unless told otherwise.
     expect(answer.guidance).toContain(
-      'nihreporter_search_projects with pi_name and sort "appl_id"',
+      'To list every match instead, walk nihreporter_search_projects with pi_name, include_subprojects true, and sort "appl_id"; its rows carry profile ids.',
     );
     // Newest applications first, so the people still being funded are among those seen.
     expect(nih.requests.map(({ body }) => [body.offset, body.sort_field, body.sort_order])).toEqual(
@@ -339,6 +373,26 @@ describe('a name on more rows than are read', () => {
       rows_matched: 2500,
       rows_read: 2500,
     });
+  });
+
+  it('is walked a few years at a time when a search cannot reach all of them', async () => {
+    const answerFor = async (total: number) => {
+      nih.projects(({ body }) => ({
+        body: {
+          meta: { total },
+          results: Array.from({ length: 500 }, (_, index) => ({
+            appl_id: 12_000_000 - body.offset - index,
+            fiscal_year: 2024,
+            principal_investigators: [wren],
+          })),
+        },
+      }));
+      return (await getPortfolio({ pi_name: 'Tolliver', org_name: `ORG ${total}` })).guidance;
+    };
+    expect(await answerFor(15_000)).not.toContain('a few fiscal_years at a time');
+    expect(await answerFor(15_001)).toContain(
+      'with pi_name, include_subprojects true, and sort "appl_id", a few fiscal_years at a time since a search reaches only its first 15,000 rows; its rows carry profile ids.',
+    );
   });
 
   it('is not called missing when nobody seen so far fits', async () => {
@@ -432,6 +486,11 @@ describe('org_name and fiscal_years', () => {
     expect(answer.guidance).toContain('org_name');
     expect(answer.guidance).toContain('fiscal_years');
     expect(answer.guidance).toContain("covers all of the person's awards");
+    // The candidate's own columns are the narrowed search's, next to totals that are not.
+    expect(answer.candidates[0]).toMatchObject({ award_years: 1, first_fiscal_year: 2023 });
+    expect(answer.guidance).toContain(
+      'org_name and fiscal_years only narrowed the name search, so candidates counts only the award-years inside it',
+    );
     expect(askedOf(nih).map(({ criteria }) => criteria)).toEqual([
       {
         exclude_subprojects: false,

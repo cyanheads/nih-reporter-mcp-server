@@ -45,6 +45,7 @@ const BY_INPUT = [
     input: { project_nums: ['HHSN261201500003I'] },
   },
   { reason: 'conflicting_filters', code: ValidationError, input: { active_only: true, ...FY2024 } },
+  { reason: 'invalid_text', code: ValidationError, input: { text: 'tidal NOT marsh' } },
   {
     reason: 'invalid_range',
     code: ValidationError,
@@ -168,7 +169,12 @@ describe.each(MODES)('$mode', ({ canvasEnabled, clampLimits }) => {
 
   it('declares each reason it can end in, and the canvas ones only beside a canvas', () => {
     const always = [...BY_INPUT, ...BY_UPSTREAM].map(({ reason }) => reason);
-    const canvasOnly = ['canvas_full', 'canvas_not_found', 'canvas_capacity_exhausted'];
+    const canvasOnly = [
+      'canvas_busy',
+      'canvas_full',
+      'canvas_not_found',
+      'canvas_capacity_exhausted',
+    ];
     expect(tools.analyze.errors?.map(({ reason }) => reason).toSorted()).toEqual(
       [...always, 'cohort_too_large', ...(canvasEnabled ? canvasOnly : [])].toSorted(),
     );

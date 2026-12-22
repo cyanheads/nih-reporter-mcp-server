@@ -118,6 +118,8 @@ describe('a statement that is no single SELECT over staged tables', () => {
     expect(error.message).toMatch(says);
     expect(error.text).toContain(error.message);
     expect(error.text).toContain(ONE_SELECT);
+    // Advice about PIVOT is no help to a statement without one.
+    expect(/PIVOT/.test(error.message)).toBe(sql.startsWith('PIVOT'));
     // A name the caller typed is no news to them.
     expect(error.text.replace('temp_directory', '')).not.toMatch(HOST_DETAIL);
   });
@@ -183,6 +185,31 @@ describe('a SELECT that cannot run', () => {
     });
     expect(error.message).toMatch(says);
     expect(error.text).not.toMatch(HOST_DETAIL);
+    // The engine draws an arrow under a copy of the line, which means nothing once spacing is escaped.
+    expect(error.message).not.toMatch(/\n|\^|LINE 1/);
+    expect(error.text).toContain(error.message);
+  });
+
+  it('is told which line is wrong when it has several', async () => {
+    const error = await refusalOf('SELECT fiscal_year,\n  amount\nFROM award_years');
+    expect(error.message).toMatch(/"amount" not found/);
+    expect(error.message).toMatch(/\(line 2\)$/);
+    expect(error.message).not.toMatch(/\n|\^/);
+  });
+
+  // The engine quotes the name whole. A pattern that starts over at every blank of it takes half a minute and
+  // more, and the whole server stands still meanwhile. The test's time limit is what would tell.
+  it.each([
+    { name: 'spaces', blank: ' ' },
+    { name: 'line breaks', blank: '\n' },
+  ])('is told so at once when a name in it holds 200,000 $name', async ({ blank }) => {
+    const error = await refusalOf(`SELECT "a${blank.repeat(200_000)}b" FROM award_years`);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_sql', recovery: { hint: FIX_SQL } },
+    });
+    expect(error.message).toMatch(/not found/);
+    expect(error.message).not.toMatch(/\n|\^|LINE \d/);
   });
 
   it.each([
@@ -232,6 +259,28 @@ describe('a query that needs more memory than the canvas has', () => {
     expect(error.message).toMatch(/needs more memory.*[Ff]ilter or aggregate/);
     expect(JSON.stringify(error)).not.toMatch(HOST_DETAIL);
     expect(JSON.stringify(error)).not.toMatch(/\b64\b|\bMiB\b|\bMB\b/);
+  });
+});
+
+describe('a result too large to send', () => {
+  // Several times as much ends the process while it is written out, and every caller's canvas with it.
+  it.each([
+    { name: 'one long text', sql: "SELECT repeat('x', 50000001) AS x" },
+    { name: 'one long list', sql: 'SELECT range(6000000) AS numbers' },
+    { name: 'many texts', sql: "SELECT repeat('x', 10000) || range AS x FROM range(6000)" },
+  ])('is refused with a way to make it smaller: $name', async ({ sql }) => {
+    const error = await failureOf(tool, { canvas_id, row_limit: 10_000, sql });
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'sql_execution_error' },
+    });
+    expect(error.message).toMatch(/50 million characters.*fewer columns or rows, or aggregate/);
+    expect(error.text.length).toBeLessThan(1000);
+  });
+
+  it('is sent whole when it is just small enough', async () => {
+    const [row] = await rowsOf(canvas_id, "SELECT repeat('x', 1000000) AS x");
+    expect(String(row?.x)).toHaveLength(1_000_000);
   });
 });
 

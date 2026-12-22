@@ -4,18 +4,19 @@
  */
 
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { cleanText } from '@/services/funding/award-row.js';
 
 /** What a null reads as in `content[]`. */
 export const NOT_REPORTED = 'not reported';
-
-/** A run of whitespace. `\s` leaves out U+0085, which some readers show as a line break. */
-const WHITESPACE_RUN = /[\s\u{85}]+/gu;
 
 /** Every character a reader may start a new line at, not just the two that CommonMark does. */
 export const LINE_BREAK = /\r\n|[\n\r\v\f\u{85}\u{2028}\u{2029}]/u;
 
 /** Whole numbers with thousands separators, for prose. A value that is data stays as it is. */
 export const integer = new Intl.NumberFormat('en-US');
+
+/** Joins names for prose, as in "A, B, and C". */
+export const allOf = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
 const DOLLARS = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -25,7 +26,7 @@ const DOLLARS = new Intl.NumberFormat('en-US', {
 
 /** `value` escaped on one line, with each run of whitespace as a single space, or "not reported" when it is null or blank. */
 export function inline(value: string | null | undefined): string {
-  const line = value?.replace(WHITESPACE_RUN, ' ').trim();
+  const line = cleanText(value);
   return line ? escapeMarkdownInline(line) : NOT_REPORTED;
 }
 

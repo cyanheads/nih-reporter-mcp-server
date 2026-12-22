@@ -4,6 +4,8 @@
  * @module mcp-server/tools/project-id
  */
 
+import { plainPunctuation } from './optional-input.js';
+
 export type ProjectId =
   | { applId: number; kind: 'appl_id' }
   | {
@@ -34,13 +36,16 @@ const GRANT = /^(\d[CN]?)?-?([A-Z][A-Z0-9]{2})-?([A-Z]{2})-?(\d{6})(?:-(\d{1,2})
 const GRANT_OPENING = /^(?:\d[CN]?)?-?[A-Z][A-Z0-9]{2}-?[A-Z]{2}-?\d/;
 
 /**
- * Reads one award identifier, ignoring case and spaces.
+ * Reads one award identifier, ignoring case, spaces, and how its hyphens are set.
  *
  * @returns Null when the input fits no form. A grant number with a digit missing is one of those: the source
  *   matches prefixes, so it would find other grants.
  */
 export function parseProjectId(input: string): ProjectId | null {
-  const value = input.replace(/\s+/g, '').toUpperCase().replace(PROJECT_PAGE, '$1');
+  const value = plainPunctuation(input)
+    .replace(/\s+/g, '')
+    .toUpperCase()
+    .replace(PROJECT_PAGE, '$1');
 
   if (/^\d+$/.test(value)) {
     const applId = Number(value);

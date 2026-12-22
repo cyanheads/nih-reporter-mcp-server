@@ -52,6 +52,61 @@ describe.each(DEPLOYMENTS)(
   },
 );
 
+describe('the log', () => {
+  /** What a caller got wrong, which no operator has to look at. */
+  const CALLER_MISTAKES = [
+    'ambiguous_code',
+    'canvas_full',
+    'canvas_not_found',
+    'cohort_too_large',
+    'conflicting_filters',
+    'denied_function',
+    'denied_function_in_plan',
+    'invalid_identifier',
+    'invalid_name',
+    'invalid_range',
+    'invalid_sql',
+    'invalid_text',
+    'missing_table',
+    'multi_statement',
+    'no_filters',
+    'non_select_statement',
+    'offset_beyond_window',
+    'one_direction_required',
+    'one_selector_required',
+    'plan_operator_not_allowed',
+    'sql_execution_error',
+    'sql_read_only',
+    'system_catalog_access',
+    'too_many_unlisted_codes',
+    'unknown_code',
+  ];
+
+  it("keeps a caller's mistakes below the faults an operator looks for", () => {
+    const declared = buildTools({
+      canvasEnabled: true,
+      clampLimits: true,
+      dataframeDropEnabled: true,
+    }).flatMap(({ errors }: AnyToolDefinition) => errors ?? []);
+    const at = (severity: string | undefined) =>
+      [
+        ...new Set(declared.filter((e) => e.severity === severity).map(({ reason }) => reason)),
+      ].toSorted();
+    expect(at('notice')).toEqual(CALLER_MISTAKES);
+    expect(at(undefined)).toEqual([
+      'canvas_busy',
+      'canvas_capacity_exhausted',
+      'deadline_exceeded',
+      'query_timeout',
+      'queue_full',
+      'unexpected_response',
+      'upstream_refused',
+      'upstream_rejected',
+      'upstream_unavailable',
+    ]);
+  });
+});
+
 describe('a deployment', () => {
   it('shares no state with one built beside it', async () => {
     const off = { canvasEnabled: false, clampLimits: false, dataframeDropEnabled: false };

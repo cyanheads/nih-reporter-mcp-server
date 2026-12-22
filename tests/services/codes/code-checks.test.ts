@@ -7,19 +7,13 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { resolveCodes } from '@/services/codes/code-resolver.js';
 import { projectRows } from '../../fixtures/source-rows.js';
-import { openCall } from '../../helpers/calls.js';
-import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
+import { useFakeClock } from '../../helpers/fake-clock.js';
 import { type NihReply, pageOf, useFakeNih } from '../../helpers/fake-nih.js';
-import { type FilterInput, filtersFrom } from '../../helpers/filters.js';
+import { type FilterInput, refusal, resolve } from '../../helpers/filters.js';
 
 useFakeClock();
 const nih = useFakeNih();
-
-const resolve = (input: FilterInput) => settle(resolveCodes(filtersFrom(input), openCall()));
-const refusal = (input: FilterInput) =>
-  settle(rejectionOf(resolveCodes(filtersFrom(input), openCall())));
 
 /** NIH holds awards under these codes and under no others. */
 const nihHolds = (...codes: string[]) =>
@@ -175,6 +169,17 @@ describe('a study section', () => {
       }),
       { numRuns: 50 },
     );
+  });
+
+  // Reading either one with a pattern that starts over at every character takes half a minute and more, and the
+  // whole server stands still meanwhile. The test's time limit is what would tell.
+  it.each([
+    { name: 'one bracket', value: `[${'A'.repeat(200_000)}` },
+    { name: 'a hundred thousand brackets', value: '[A'.repeat(100_000) },
+  ])('is read at once however long it is, with $name that never closes', async ({ value }) => {
+    nihHolds('IMGN');
+    const error = await refusal({ study_sections: [value] });
+    expect(error.data).toMatchObject({ reason: 'unknown_code', rejected: [{ value }] });
   });
 
   it('without awards is refused with a way to find the code, since no table lists them', async () => {

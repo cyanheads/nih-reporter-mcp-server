@@ -171,7 +171,7 @@ A list that can be cut says so at the output root, which `lint:mcp` also require
 
 ### Both surfaces
 
-`format()` renders every field that `structuredContent` carries. A null in an award renders as "not reported". A null that says something wasn't done or isn't there renders as that ("none", "not checked", "no name search"), and so does a blank in a bundled table. Upstream strings go through `escapeMarkdownInline()`, URLs through `markdownLink()`, and abstracts and relevance statements through a block quote with each line escaped.
+`format()` renders every field that `structuredContent` carries. A null in an award renders as "not reported". A null that says something wasn't done or isn't there renders as that ("none", "not checked", "no name search"), and so do a blank in a bundled table and a group with no label. A null in a SQL result reads `NULL`. Upstream strings go through `escapeMarkdownInline()`, URLs through `markdownLink()`, and abstracts and relevance statements through a block quote with each line escaped.
 
 ---
 
@@ -185,9 +185,9 @@ Blank optional strings count as unset everywhere. Dates are `YYYY-MM-DD`; upstre
 
 | Param | Type | Sent as | Notes |
 |:------|:-----|:--------|:------|
-| `text` | string? | `advanced_text_search.search_text` | Double quotes make a phrase |
-| `text_operator` | `and` \| `or` \| `advanced`, default `and` | `.operator` | `advanced` takes AND, OR, NOT and parentheses |
-| `text_fields` | array of `title`, `abstract`, `terms`; default all | `.search_field` | Mapped to `projecttitle,abstracttext,terms` |
+| `text` | string? | `advanced_text_search.search_text` | Rewritten before it is sent. See Search text |
+| `text_operator` | `and` \| `or` \| `advanced`, default `and` | `.operator` | `advanced` takes AND, OR, NOT and parentheses, with AND between words side by side |
+| `text_fields` | array of `title`, `abstract`, `terms`; default all | `.search_field` | Mapped to `projecttitle,abstracttext,terms`. The source judges each by itself: all the words have to meet in one of them, and NOT rules a word out of that one only |
 | `fiscal_years` | int[] ≤ 50, each ≥ 1985 | `fiscal_years` | Rows start at FY1985. FY N runs Oct 1 (N−1) to Sep 30 |
 | `active_only` | boolean, default false | `include_active_projects` | See Active awards |
 | `agencies` | string[] ≤ 25 | `agencies` | Aliases: `ics`, `institutes` |
@@ -208,6 +208,16 @@ Blank optional strings count as unset everywhere. Dates are `YYYY-MM-DD`; upstre
 | `opportunity_numbers` | string[] ≤ 25 | `opportunity_numbers` | |
 | `award_amount_min`, `award_amount_max` | int? 0–2,147,483,647 | `award_amount_range` | **Always send both bounds**, 0 and 2,147,483,647 when not given: with one alone the source returns the unfiltered set. Drops rows with no amount. Applies to each row, subprojects included |
 | `date_filters` | `{ field, from?, to? }[]` ≤ 4 | matching range criterion | `field`: `project_start`, `project_end`, `award_notice`, `date_added`, each at most once. Send `""` for an open end |
+
+#### Search text
+
+The source drops a filter it can't read, or reads it as something wider, and reports neither (API Reference has the counts). So `search-text.ts` parses `text` and writes what is sent:
+
+- **Every mode:** a word with punctuation inside it (`COVID-19`, `HIV/AIDS`) is sent as a phrase. Commas and semicolons part words, except between digits. Backslashes, empty phrases, and signs that stand alone are left out. Typeset quotes and hyphens are typed ones, as in every text input.
+- **`and`, `or`:** the terms alone, with the operator between them when one is a phrase. Parentheses and joining words in lower case mean nothing here.
+- **`advanced`:** AND, OR, and NOT in any case, and parentheses. Words side by side get an AND, and AND goes before OR, with parentheses that say so. NOT follows a term or AND.
+
+Refused as `invalid_text`, without a request: an odd number of double quotes; no letter or digit; OR or NOT in capitals under `and`, and AND or NOT under `or`; and in `advanced`, an operator with nothing on one side, two side by side (`AND NOT` aside), and parentheses that are empty or don't pair up. `applied_filters` keeps `text` as it was typed.
 
 `toCriteria()` builds the request from an allowlist, because the source ignores a misspelled criterion and returns the unfiltered set.
 
@@ -238,12 +248,13 @@ Blank optional strings count as unset everywhere. Dates are `YYYY-MM-DD`; upstre
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
 | `no_filters` | ValidationError | No filter at all (an empty search matches 3 million rows) | Add at least one filter such as text, agencies, or fiscal_years, then call nihreporter_search_projects again. |
-| `unknown_code` | ValidationError | RePORTER holds no row for a code in any year | Pick a suggested value, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search. |
+| `unknown_code` | ValidationError | RePORTER holds no row for a code in any year | Pick a suggested value if this error has one, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search. |
 | `ambiguous_code` | ValidationError | A secondary IC code | Send the parent abbreviation named in this error if the wider set is acceptable. To keep one code only, pick rows by administering_ic.code. nihreporter_list_reference topic ics shows how codes map. |
 | `too_many_unlisted_codes` | ValidationError | More than five values that need a check, study sections included | Send at most five unlisted codes per call. List known ones with nihreporter_list_reference. |
 | `invalid_identifier` | ValidationError | A `project_nums` value that isn't a grant number | Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project. |
 | `conflicting_filters` | ValidationError | `active_only` with `fiscal_years`; `relevance` without `text`; `match_all_categories` without categories; `agency_role: "funding"` without `agencies` | Drop the input named in this error, or add the one it needs, and call nihreporter_search_projects again. For projects not yet ended in a fiscal year, keep fiscal_years and set date_filters field project_end from today. |
 | `invalid_range` | ValidationError | A minimum above its maximum, a from after its to, a date filter with neither, or a date field given twice | Correct the range named in this error and call nihreporter_search_projects again. |
+| `invalid_text` | ValidationError | `text` has no one reading (see Search text) | Correct text as this error says and call nihreporter_search_projects again. nihreporter_list_reference topic text_search has the syntax. |
 | `invalid_name` | ValidationError | `pi_name` holds no letter | Send a name such as "Last, First", or a last name alone, and call nihreporter_search_projects again. |
 | `offset_beyond_window` | ValidationError | `offset` ≥ 15,000 | Narrow with fiscal_years, agencies, or activity_codes, or use nihreporter_analyze_funding for totals over the full set. |
 
@@ -265,7 +276,7 @@ An `offset` past the last row returns an empty page with the real `total`. The s
 | `spending_categories` set, the whole set is on the page, and a requested year has no rows | This set holds no award from FY{n}. NIH assigns spending categories to its own awards only, from FY2008, after the year has closed, so an empty year can be missing data and not zero funding. |
 | `total` > 15,000 | Only the first 15,000 of {total} rows can be reached. Narrow by fiscal_years, agencies, or activity_codes; for totals use nihreporter_analyze_funding. |
 | `include_subprojects`, and there are rows | Subproject amounts are already inside their parent's amount. Don't add these rows up. |
-| `offset` > 0, not strict | This sort has no guaranteed tie-break. Use sort "appl_id" to walk a full set. |
+| Rows before or after this page, not strict | Paging on in this sort can repeat some rows and miss others. Use sort "appl_id" to walk a full set. |
 
 ### `nihreporter_get_project`
 
@@ -300,7 +311,7 @@ An `offset` past the last row returns an empty page with the real `total`. The s
 | `query` | `input`, `kind` (`appl_id` \| `grant` \| `other`), `resolved_as`: the number the history covers, null when an `appl_id` has no record |
 | `record_match` | `exact` \| `latest` \| null |
 | `project` | The project row, plus `abstract`, `public_health_relevance`, `preferred_terms[]`, `program_officers[]`, `spending_categories[]`, `direct_cost`, `indirect_cost`, `funding_ics[]` (`abbreviation`, `name`, `fiscal_year`, `total_cost`), `award_notice_date`, `budget_start`, `congressional_district`, `assistance_listing`, `date_added`. Null on a miss |
-| `funding_history[]` | `fiscal_year`, `appl_id`, `project_num`, `award_type`, `award_amount`, `is_active`, `budget_start`, `budget_end`; newest first, subprojects excluded |
+| `funding_history[]` | `fiscal_year`, `appl_id`, `project_num`, `award_type`, `award_amount`, `is_active`, `budget_start`, `budget_end`, `organization`, `contact_pi`; newest first, subprojects excluded |
 | `totals` | Every figure in Totals, plus `first_fiscal_year`, `last_fiscal_year`. Null when there is no history (a miss, or a subproject whose parent isn't on record), where zeros would read as an award without a published amount, and when more than 2,000 rows match |
 | `related_projects[]` | Other core numbers with the same IC and serial number: `core_project_num`, `activity_code`, `title`, `contact_pi`, `first_fiscal_year`, `last_fiscal_year`, `shares_investigator` (a profile id in common, or null when either side has none to compare, as on every miss). Filled on a miss too, where it catches a wrong activity code. Always empty for contracts |
 | `subprojects` | Null unless requested, and on a miss: `total`, `items[]` (`appl_id`, `subproject_id`, `fiscal_year`, `title`, `award_amount`; every year, latest first), `shown` |
@@ -341,7 +352,7 @@ Exactly one of `projects` and `pmids`. `limit` and `offset` have no effect with 
 **Calls**
 
 - `projects`: one lookup if any input is an `appl_id`, then one request per project. One at a time is what makes each list strictly ordered and gives each grant its own total. A contract is answered without a request, as in `nihreporter_get_project`: `core_project_num` and `total_links` null, and guidance. So is an `appl_id` with no record. Both take one of the 10 places. Two spellings of one project are read once, and a notice names the second. An `offset` past the end is said in that project's `guidance`, since each project has its own total. `truncated` is true when a `next_offset` or `deferred` is not empty.
-- `pmids`: pages of 500 links until all are read (only the first page when there are more than the 10,000 the source serves), then one projects request for the distinct `applid` values. `applid` is the grant's latest application, so this gives current details; a grant whose application isn't returned keeps its number and `latest_appl_id`, which come from the link, with the other details null. If the distinct (project, PMID) pairs read don't equal the source's total, `truncated` is true, an article with no link seen has `linked: null` and stays out of `unlinked_pmids`, and a notice says to send fewer PMIDs: links are ordered by PMID alone, so a tie at a page edge can hide one.
+- `pmids`: pages of 500 links until all are read (only the first page when there are more than the 10,000 the source serves), then one projects request for the distinct `applid` values. `applid` is the grant's latest application by NIH's count, which can be a supplement where `nihreporter_get_project` would show the base award. It gives current details either way; a grant whose application isn't returned keeps its number and `latest_appl_id`, which come from the link, with the other details null. If the distinct (project, PMID) pairs read don't equal the source's total, `truncated` is true, an article with no link seen has `linked: null` and stays out of `unlinked_pmids`, and a notice says to send fewer PMIDs: links are ordered by PMID alone, so a tie at a page edge can hide one.
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
@@ -408,7 +419,7 @@ Two profile ids are never merged. NIH says a person who has held several account
 
 **Not found:** "No investigator matched. Try the last name alone, or search by topic or organization with nihreporter_search_projects."
 
-**Other guidance:** the name resolved on a partial match only; `org_name` or `fiscal_years` narrowed only the search, not the portfolio; `org_name` may be filed under another name; the candidate list was cut; two entries can be one person, whose awards are then split between them.
+**Other guidance:** the name resolved on a partial match only; `org_name` or `fiscal_years` narrowed only the search, not the portfolio, so candidates count only the award-years inside it; `org_name` may be filed under another name; the candidate list was cut (at the cap of 100, raising `candidate_limit` is no longer the way out, and a narrower search is); a name with more than 15,000 rows has to be listed a few fiscal years at a time; two entries can be one person, whose awards are then split between them.
 
 ### `nihreporter_analyze_funding`
 
@@ -451,12 +462,12 @@ Slices add up correctly because the canvas is a set keyed by `appl_id`: overlapp
 
 | Field | Contents |
 |:------|:---------|
-| `cohort` | `cohort_id`, `filters` (as `applied_filters` in search), `matched_rows`, `read_rows`, `complete` |
+| `cohort` | `cohort_id`, `filters` (as `applied_filters` in search, with the `include_subprojects` this tool sets itself), `matched_rows`, `read_rows`, `complete` |
 | `totals` | Null until complete. Every figure in Totals, plus `first_fiscal_year`, `last_fiscal_year` |
 | `breakdowns[]` | Empty until complete. `dimension`, `groups[]`, `group_count`, `shown`, `counts_overlap` (true for `funding_ic`) |
 | `award_years[]` | Up to `fact_limit` counted rows with the columns of `award_years` (Staged tables), by `appl_id`. Empty until complete |
 | `staged` | Null when nothing was staged, and always with the canvas off, where its schema is null too. `canvas_id`, `expires_at`, `tables[]` (`name`, `row_count`), `cohorts[]` (as `cohort`), `rows`, `combined_totals`, `combined_breakdowns[]`, `next_step` |
-| `truncated` | True when a breakdown or `award_years` was cut at its limit |
+| `truncated` | True when a breakdown or `award_years` was cut at its limit, which `content[]` names. `fact_limit` 0 leaves `award_years` out and doesn't count |
 | `guidance` | What to call next, or null |
 
 **Enrichment:** `code_resolution`, `unmatched_values`, `clamped`, `notice`.
@@ -467,19 +478,20 @@ Slices add up correctly because the canvas is a set keyed by `appl_id`: overlapp
 
 **Guidance while incomplete:** "Read {read} of {matched} rows. Call nihreporter_analyze_funding again with the same filters and canvas_id {id}. Totals appear once every row is read."
 
-**Notices:** no matches ("No award-years matched. Drop the narrowest filter and call nihreporter_analyze_funding again."); the cohort includes the current fiscal year or a later one ("FY{n} is still being awarded, so it isn't comparable with earlier years"; the fiscal year turns over on October 1); `award_years_without_amount` > 0 ("{n} award-years carry no published amount and are not in the total"); `subprojects_counted` > 0 ("{n} subprojects matched where their parent award didn't, and are counted in place of their parents"); `unmatched_values` and a year without spending categories, as in search; `agency_role: "funding"` ("Totals are whole awards. For what each IC paid, read the funding_ic breakdown"); clamping; staging skipped.
+**Notices:** no matches ("No award-years matched. Drop the narrowest filter and call nihreporter_analyze_funding again."); the cohort includes the current fiscal year or a later one ("FY{n} is still being awarded, so it isn't comparable with earlier years"; the fiscal year turns over on October 1); `award_years_without_amount` > 0 ("{n} award-years carry no published amount and are not in the total"); `subprojects_counted` > 0 ("{n} subprojects matched where their parent award didn't, and are counted in place of their parents. NIH's amounts for a center's subprojects can add up to more than the center's own award."); `unmatched_values` and a year without spending categories, as in search; `agency_role: "funding"` ("Totals are whole awards. For what each IC paid, read the funding_ic breakdown"); clamping; staging skipped.
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
 | `no_filters` | ValidationError | No filter | Add fiscal_years, agencies, or another filter, then call nihreporter_analyze_funding again. |
-| `unknown_code`, `ambiguous_code`, `too_many_unlisted_codes`, `invalid_identifier`, `invalid_range` | ValidationError | As in search | As in search, naming nihreporter_analyze_funding |
+| `unknown_code`, `ambiguous_code`, `too_many_unlisted_codes`, `invalid_identifier`, `invalid_range`, `invalid_text` | ValidationError | As in search | As in search, naming nihreporter_analyze_funding |
 | `conflicting_filters` | ValidationError | As in search, `relevance` aside | Drop the input named in this error, or add the one it needs. With active_only, drop fiscal_years to total every active award, or drop active_only and filter is_active on the staged award_years table with nihreporter_dataframe_query. |
 | `cohort_too_large` | ValidationError | More than 15,000 matches (5,000 without a canvas). Data: `matched_rows`, `reachable` | Split it by fiscal_years, or by institute in agencies when a year is still too large or active_only is set, which excludes fiscal_years. Call nihreporter_analyze_funding once per slice with fact_limit 0 so that every slice is staged, starting without a canvas_id and passing the one it returns to each later call. The split is complete when staged.rows equals the matched_rows in this error. |
-| `canvas_full` | ValidationError | Staging would pass 100,000 rows, or the canvas's cohorts would pass 200,000 rows between them | Start a new canvas by omitting canvas_id, or narrow the cohort. Staged rows stay available to nihreporter_dataframe_query. |
+| `canvas_busy` | RateLimited, retryable | Ten calls are already waiting for the canvas | Wait a few seconds, then repeat the same call. Send the calls for one canvas one at a time. |
+| `canvas_full` | ValidationError | Staging would pass 100,000 rows or 100 cohorts, or the canvas's cohorts would pass 200,000 rows between them | Start a new canvas by omitting canvas_id, or narrow the cohort. Staged rows stay available to nihreporter_dataframe_query. |
 | `canvas_not_found` | NotFound | The canvas expired or never existed (framework) | Call nihreporter_analyze_funding without canvas_id to start again; rows read in the last hour come from cache. |
 | `canvas_capacity_exhausted` | RateLimited, retryable | Too many live canvases and this cohort can't finish without one (framework) | Reuse a canvas_id you already hold, or retry later. Cohorts up to 5,000 rows need no canvas in nihreporter_analyze_funding. |
 
-A complete cohort never fails for want of a canvas, even one that expires during the call: it returns its totals with a notice that rows weren't staged. One that fits a single call is read from the start when the canvas expires before its first page. An unfinished cohort whose canvas expires is `canvas_not_found`, and one over 5,000 rows is refused so after its first page. With the canvas off, the texts that lean on it change: the tool description ends with "One call totals up to 5,000 rows." in place of its last two sentences, `conflicting_filters` ends at "every active award.", and `cohort_too_large` reads "This deployment can total at most 5,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately." The second also replaces the hint at the throw when DuckDB is on but can't load.
+A complete cohort never fails for want of a canvas, even one that expires during the call: it returns its totals with a notice that rows weren't staged. The same goes for one whose canvas stays busy, whether the line for it is full or the call's time runs out in line. One that fits a single call is read from the start when the canvas expires before its first page. An unfinished cohort whose canvas expires is `canvas_not_found`, and one over 5,000 rows is refused so after its first page. With the canvas off, the texts that lean on it change: the tool description ends with "One call totals up to 5,000 rows." in place of its last two sentences, `conflicting_filters` ends at "every active award.", and `cohort_too_large` reads "This deployment can total at most 5,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately." The second also replaces the hint at the throw when DuckDB is on but can't load.
 
 ### `nihreporter_list_reference`
 
@@ -518,6 +530,7 @@ Input `canvas_id`. Output `dropped` (boolean). It drops the whole canvas, becaus
 
 | Reason | Code | Recovery |
 |:-------|:-----|:---------|
+| `canvas_busy` | RateLimited, retryable | From describe only: Other calls are writing to this canvas. Call nihreporter_dataframe_describe again in a few seconds. |
 | `canvas_not_found` | NotFound | Run nihreporter_analyze_funding again with the same filters and fact_limit 0 to stage the rows, then use the canvas_id it returns. |
 | `missing_table` | NotFound | List the staged tables with nihreporter_dataframe_describe and use one of those names. |
 | `invalid_sql` | ValidationError | Fix the part of the SQL the message names. nihreporter_dataframe_describe lists columns and types. |
@@ -525,7 +538,7 @@ Input `canvas_id`. Output `dropped` (boolean). It drops the whole canvas, becaus
 | `non_select_statement`, `sql_read_only`, `denied_function`, `denied_function_in_plan`, `plan_operator_not_allowed`, `multi_statement`, `system_catalog_access` | ValidationError | Send one read-only SELECT over the staged tables with nihreporter_dataframe_query. |
 | `query_timeout` | Timeout | Filter or aggregate before joining, then call nihreporter_dataframe_query again. From describe, when another call holds the canvas: Another call is still writing to this canvas. Call nihreporter_dataframe_describe again in a few seconds. |
 
-A query that runs out of memory is a `sql_execution_error` in this server's own words, since the engine's text is about its settings and scratch files. Columns that would overwrite each other in a row object, such as `a, a, "a:1"`, are `invalid_sql` and ask for `AS`; a plain repeat comes back as `name:1`.
+The engine's message is put on one line, without its excerpt and arrow, and names a line only past the first. Advice about PIVOT is given only for SQL that has one. A query that runs out of memory is a `sql_execution_error` in this server's own words, since the engine's text is about its settings and scratch files. So is a result of more than 50 million characters, which is refused whole and never cut. Columns that would overwrite each other in a row object, such as `a, a, "a:1"`, are `invalid_sql` and ask for `AS`; a plain repeat comes back as `name:1`.
 
 When the canvas is off (`CANVAS_PROVIDER_TYPE=none`), all three dataframe tools are registered through `disabledTool()`.
 
@@ -535,17 +548,17 @@ When the canvas is off (`CANVAS_PROVIDER_TYPE=none`), all three dataframe tools 
 
 | Name | One row per | Columns |
 |:-----|:------------|:--------|
-| `award_years` (view) | counted `appl_id` | `appl_id` INTEGER not null, `project_key` VARCHAR not null, `core_project_num`, `project_num`, `subproject_id`, `fiscal_year` INTEGER not null, `agency_code`, `administering_ic`, `administering_ic_code`, `activity_code`, `award_type`, `funding_mechanism`, `opportunity_number`, `study_section`, `study_section_name`, `org_name`, `org_ipf_code`, `org_department`, `org_city`, `org_state`, `org_country`, `congressional_district`, `award_amount` DOUBLE, `direct_cost` DOUBLE, `indirect_cost` DOUBLE, `is_active` BOOLEAN, `project_start` DATE, `project_end` DATE, `budget_end` DATE |
+| `award_years` (view) | counted `appl_id` | `appl_id` INTEGER not null, `project_key` VARCHAR not null, `core_project_num`, `project_num`, `subproject_id`, `title`, `fiscal_year` INTEGER not null, `agency_code`, `administering_ic`, `administering_ic_code`, `activity_code`, `award_type`, `funding_mechanism`, `opportunity_number`, `study_section`, `study_section_name`, `org_name`, `org_ipf_code`, `org_department`, `org_city`, `org_state`, `org_country`, `congressional_district`, `award_amount` DOUBLE, `direct_cost` DOUBLE, `indirect_cost` DOUBLE, `is_active` BOOLEAN, `project_start` DATE, `project_end` DATE, `budget_end` DATE |
 | `award_year_ics` (view) | counted award-year and funder on record. Money the source attributes to no funder has no row, so its sum can fall short of `award_years` | `appl_id` INTEGER not null, `funding_ic`, `funding_ic_code`, `amount` DOUBLE |
 | `cohorts` | cohort | `cohort_id`, `filters` (JSON text of the cohort's `filters`), `matched_rows` INTEGER, `read_rows` INTEGER, `complete` BOOLEAN |
 | `cohort_members` | cohort and row read | `cohort_id`, `appl_id` INTEGER |
 | `award_years_all`, `award_year_ics_all` | every row read | The columns of the two views plus `counted` BOOLEAN |
 
-Unmarked columns are nullable VARCHAR, except in `cohorts` and `cohort_members`, where nothing is null. No titles, investigator names, abstracts, or other narrative are ever staged. Pass the schema explicitly, since inference would mistype a column that starts with nulls. Whole-dollar sums stay exact in DOUBLE.
+Unmarked columns are nullable VARCHAR, except in `cohorts` and `cohort_members`, where nothing is null. The title is the only free text staged. Investigator names, abstracts, and other narrative never are. Pass the schema explicitly, since inference would mistype a column that starts with nulls. Whole-dollar sums stay exact in DOUBLE.
 
 `counted` is the subproject rule applied to the whole canvas. The two views select `WHERE counted`, so a plain `SUM(award_amount)` over `award_years` can't count a center twice. A cohort's own totals come from `aggregateAwards` over its members in `award_years_all`, so they don't move when a later cohort brings in a parent.
 
-**`FundingStore.merge(canvas, cohort, rows)`** is the only writer. Under an in-process lock per `canvas_id`, it reads the current tables, merges by `appl_id` with the newer row winning, recomputes `counted`, and registers `award_years_all`, `award_year_ics_all`, `cohort_members`, and `cohorts`, in that order. `cohorts` goes last so that a failure partway leaves the cohort unfinished and the next call repairs it. A cohort that joins a canvas holding others is first recorded there as unfinished, because its rows are visible to SQL before its final record is. If another call has read the same cohort again in between, pages that no longer fit are ignored and the answer comes from the canvas. A merge stops for a cancellation but not for the call's deadline: the pages in hand are what the call spent its time on. The views are registered once, right after the first tables. Discarding a cohort drops its members and only those rows no other cohort holds. Four framework facts matter here:
+**`FundingStore.merge(canvas, cohort, rows)`** is the only writer. Under an in-process lock per `canvas_id`, it reads the current tables, merges by `appl_id` with the newer row winning, recomputes `counted`, and registers `award_years_all`, `award_year_ics_all`, `cohort_members`, and `cohorts`, in that order. `cohorts` goes last so that a failure partway leaves the cohort unfinished and the next call repairs it. A cohort that joins a canvas holding others is first recorded there as unfinished, because its rows are visible to SQL before its final record is. If another call has read the same cohort again in between, pages that no longer fit are ignored and the answer comes from the canvas. The call's deadline ends its wait for the lock, and at most ten calls wait. Once it has begun, a merge stops for a cancellation but not for the deadline: the pages in hand are what the call spent its time on. The views are registered once, right after the first tables. Discarding a cohort drops its members and only those rows no other cohort holds. Four framework facts matter here:
 
 - `registerTable` replaces a table atomically but can't append, and two registrations of one name at once make one fail. Hence the lock. A view keeps working when the table under it is replaced with the same columns.
 - `query()` takes no bind parameters, so write integers into the SQL text. Nothing a caller typed ever goes into this SQL.
@@ -572,7 +585,7 @@ What the tools build on. Paths are under `src/`. Every definition file exports a
 // config/server-config.ts
 getServerConfig(): { requestIntervalMs: number; callDeadlineMs: number; clampLimits: boolean; dataframeDropEnabled: boolean }
 readToolGates(): ToolGates // { clampLimits, dataframeDropEnabled, canvasEnabled }; never throws. canvasEnabled is CANVAS_PROVIDER_TYPE !== 'none', and unset counts as duckdb
-applyCanvasDefault(): void // writes duckdb to CANVAS_PROVIDER_TYPE when it is unset
+applyCanvasDefaults(): void // writes duckdb and 256 MB to the CANVAS_ variables that are unset
 
 // services/reporter/call-budget.ts: one per handler call, made first
 createCallBudget(ctx: Context): CallBudget // { ctx, signal, remainingMs() }; signal joins ctx.signal and the deadline
@@ -678,7 +691,7 @@ When several callers each want ten requests:
 
 - **Key:** endpoint plus the request body in canonical form: keys sorted, arrays sorted and deduplicated, defaults written out.
 - **Lifetime:** one hour, in process. NIH refreshes weekly.
-- **Bound:** least recently used, 500 entries or 64 MB of response text, whichever comes first. A 500-row analysis page is about 700 KB, so roughly 90 of them fit.
+- **Bound:** least recently used, 500 entries or 64 MB of requests and response text, whichever comes first. A 500-row analysis page is about 700 KB, so roughly 90 of them fit.
 - **Bypass:** a `fresh` request skips the lookup and overwrites the entry (Paging and order).
 - **Sharing:** identical requests in flight share one upstream call. The shared request is aborted only when its last waiter leaves. If it fails because the caller that started it ran out of time or cancelled, a waiter with time left starts its own.
 - Errors are never cached. Zero-row answers are.
@@ -704,7 +717,7 @@ When several callers each want ten requests:
 
 - `ApplId` and `FiscalYear` are always added to `include_fields`.
 - Parse with Zod schemas that name every field used, in which all but `appl_id` and `fiscal_year` are nullable and optional. A 200 whose body doesn't start as JSON is a maintenance page: `upstream_unavailable`, retried. JSON that is malformed or has another shape is `unexpected_response`, sent once.
-- A redirect is never followed. It, a 404, 405, or 410 means the API moved: `unexpected_response`. A 408 or 425 is retried like a 5xx. Any other 4xx is `upstream_rejected`.
+- A redirect is never followed. It, a 404, 405, or 410 means the API moved: `unexpected_response`. A 408 or 425 is retried like a 5xx. Any other 4xx is `upstream_rejected`. A 400 that lists short texts, such as `["Invalid org name"]`, states its reasons, and they go into the message and `stated_reasons`.
 - Investigator names are joined from first, middle, and last with single spaces. The source's `full_name` holds double spaces.
 - `meta.properties.URL` arrives as `https:/reporter…`. Restore the missing slash, and return null if it still doesn't parse.
 - Report the sort that was sent, not the source's `sorted_by_relevance`, which reads true even when another sort was honored.
@@ -717,9 +730,9 @@ Thrown by the service with `data.reason`, and declared inline with `thrownBy: 's
 |:-------|:-----|:----------|:---------|
 | `queue_full` | RateLimited | yes | The shared request queue for NIH is full. Wait the retryAfter seconds in this error, then repeat the same call. nihreporter_list_reference still answers. |
 | `upstream_refused` | RateLimited | yes | NIH is refusing requests from this server for now. Wait the retryAfter seconds, then repeat the call once. nihreporter_list_reference still answers. |
-| `deadline_exceeded` | Timeout | yes | Repeat the same call. Pages already read are cached for an hour, so it picks up where it stopped. |
+| `deadline_exceeded` | Timeout | yes | Repeat the same call. Pages already read are cached for an hour. If it runs out again, ask for less at once: NIH is slowest on rows deep in a broad search. |
 | `upstream_unavailable` | ServiceUnavailable | yes | NIH RePORTER didn't answer after retries. Repeat the call in a minute. nihreporter_list_reference still answers. |
-| `upstream_rejected` | ValidationError | no | NIH rejected the request without saying why. Call again with fewer values or filters. For a text search, check the syntax with nihreporter_list_reference topic text_search. |
+| `upstream_rejected` | ValidationError | no | Correct the value if this error gives the reason NIH stated. Otherwise call again with fewer values or filters. |
 | `unexpected_response` | SerializationError | no | NIH answered in a format this server can't read. Try once more, and use https://reporter.nih.gov if it repeats. |
 
 A pacer shed (`data.reason: 'pacer_shed'`) becomes `upstream_refused` while `pacer.cooldown.remainingMs > 0`, and `queue_full` otherwise. Both keep `retryAfter`.
@@ -744,10 +757,12 @@ A pacer shed (`data.reason: 'pacer_shed'`) becomes `upstream_refused` while `pac
 | `NIHREPORTER_CLAMP_LIMITS` | `true` | Serve an oversized count at its cap with a notice. `false` advertises and enforces each cap |
 | `NIHREPORTER_DATAFRAME_DROP_ENABLED` | `false` | Register `nihreporter_dataframe_drop` |
 | `CANVAS_PROVIDER_TYPE` (framework) | seeded to `duckdb` | `none` turns staging and the dataframe tools off |
+| `CANVAS_DEFAULT_MEMORY_LIMIT_MB` (framework) | seeded to `256` | DuckDB's memory for one canvas. A full one works in half of that |
+| `CANVAS_TTL_MS`, `CANVAS_MAX_CANVASES_PER_TENANT` (framework) | 24 hours, 500. In the Docker image 1 hour, 200 | How long an idle canvas lives, and how many can. The image serves many callers who share one count |
 
 None are required. Booleans use `z.stringbool()`. `getServerConfig()` runs in `setup()`. `readToolGates()` parses only the three switches that shape the tool list, falling back to their defaults, so that a bad value anywhere still fails through the startup banner.
 
-`src/index.ts` calls `applyCanvasDefault()` before `createApp()`. Both read through `parseEnvConfig`, which loads `./.env` under Node as Bun does, so nothing parses the framework's configuration before the startup banner can report it. `@duckdb/node-api` (`^2.0.1-r.1`) is a regular dependency. The `.mcpb` bundle strips its native binary, which is why the 5,000-row limit without a canvas and the "not staged" notice exist.
+`src/index.ts` calls `applyCanvasDefaults()` before `createApp()`. Both read through `parseEnvConfig`, which loads `./.env` under Node as Bun does, so nothing parses the framework's configuration before the startup banner can report it. `@duckdb/node-api` (`^2.0.1-r.1`) is a regular dependency. The `.mcpb` bundle strips its native binary, which is why the 5,000-row limit without a canvas and the "not staged" notice exist.
 
 `createApp()` receives `name` and `title` (both `nih-reporter-mcp-server`), `tools`, `skills: 'skills'`, `sessionMode: 'stateless'`, `usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' }`, `instructions`, `setup` (`getServerConfig()`, `initReporterService()`, `setCanvas(core.canvas)`), and `teardown` (`disposeReporterService()`). No `websiteUrl`.
 
@@ -842,7 +857,9 @@ Cases that must exist, with literal expectations:
 - NIH's documentation says only NIH, CDC, FDA, and ACF awards carry costs. AHRQ rows carry amounts too, and HRSA, SAMHSA, and VA rows carry none: `award_amount_range` from 0 matches 0 of 22,036, 0 of 26,126, and 0 of 26,842.
 - Contract numbers have no reliable family, so a contract's history covers its exact number only.
 - A cohort read across NIH's weekly refresh restarts if the total or the resume row changed. An equal number of rows added and removed before the resume row would go unnoticed.
-- A center's subprojects don't always add up to its parent row: in one five-year center they matched in three years and exceeded it in two. Where subprojects stand in for the parent, the total follows the subprojects.
+- A center's subprojects don't always add up to its parent row: in one five-year center they matched in three years and exceeded it in two. Where subprojects stand in for the parent, the total follows the subprojects, and the notice says that it can exceed the center's own award.
+- NIH takes long over rows deep in a broad set. In all of FY2023 (73,788 rows), offset 10,000 took 20 seconds and offset 14,999 more than 60, while offset 14,400 of a 19,480-row set took 3. A cohort is at most 15,000 rows, so totals aren't affected.
+- Intramural projects (`ZIA`, `ZIC`, and the older `Z01`) carry `award_type` 1 in every year, so type 1 doesn't single out new work there.
 - NIH assigns spending categories to its own awards only, from FY2008, and after a year closes: in December 2026 FY2026 had none.
 - Organization names are RePORTER's. A campus can be filed under another name, and `org_names` finds only the name on file.
 - Awards are revised in place, so the same query can give a different total next week.
@@ -874,6 +891,15 @@ Behavior confirmed against the live API in September and December 2026.
 | `offset` equal to the total is an empty 200; above it, a 400 naming the total | 424 and 900 on a 424-row set |
 | `limit` ≤ 500; project `offset` ≤ 14,999; publication `offset` ≤ 9,999 | 400 beyond |
 | `advanced` text takes quotes, parentheses, AND, OR, NOT | `("base editing" OR "prime editing") AND NOT retina` → 223 of 231 |
+| An open double quote drops the text filter without an error | FY2024 with subprojects: `"base editing` → 83,541, every row of the year |
+| A word is split at a hyphen, slash, comma, or `&`, and either half is enough | `COVID-19` → 5,921, `"COVID-19"` → 4,559. `IL-6` → 12,161, `"IL-6"` → 1,211 |
+| Two phrases side by side match either one, even under `and` | `"base editing" "retina"` → 1,795, with AND between them 12 |
+| In `advanced` text a space is an OR, and AND doesn't go before OR | `base editing` → 15,846, `base AND editing` → 573. `"COVID-19" OR CRISPR AND retina` → 152, `"COVID-19" OR (CRISPR AND retina)` → 4,708 |
+| All the words have to meet in one field | `base` 13,623, `editing` 2,849, either 15,846, so 626 hold both, and `base editing` → 573 |
+| NOT is judged in each field | `NOT base` over three fields → 83,466 of 83,541. In titles alone → 83,443, which is all but the 98 with it |
+| An open parenthesis, `()`, and a lone backslash are a 500, in every mode | `(base editing`, `()`, `\` |
+| Curly quotes and long hyphens are a 400 in organization and opportunity filters | `children’s hospital`, `PA–20–185` |
+| Every intramural project year is type 1 | `ZIA`, `ZIB`, `ZIC`, `ZIE`: 54,373 of 54,373. `Z01`: 65,717 of 65,717 |
 | Publication rows hold `coreproject`, `pmid`, and `applid` (the grant's latest application) | 8 of 8 `applid` values resolved to a parent award |
 
 ## Decisions
@@ -895,15 +921,22 @@ All 2026-12-22.
 | Related activity codes are listed, never merged | Serial numbers are reused across activity codes in some institutes, so only an investigator in common suggests one grant |
 | `study_sections` and `project_nums` are cohort filters | Grant writers choose a panel by what it has funded. A list of grants, from a paper or a program, needs a total that isn't added up by hand |
 | No filter for program officer, congressional district, or city | Few callers start from one, and each would cost two tools a parameter. Officers are an `include` on search; city and district are staged columns, so SQL can group by them |
+| `text` is parsed and rewritten before it is sent | The source answers malformed or ambiguous text with a wider set and no error, so a caller would report every award of a year as a match. What has no one reading is refused as `invalid_text` |
+| In `advanced` text a space means AND, and AND goes before OR | It is what callers expect from other search engines, and what `and` does. The source does neither, so both are spelled out in what it is sent |
+| OR and NOT in capitals are refused unless `text_operator` is `advanced` | The source ignores them there, so `cancer NOT breast` would find the awards on breast cancer |
+| Titles are staged, other text isn't | "Which projects are new in this category" can't be answered with bare project numbers. Names and abstracts would make each row far larger |
 | No `covid_response` filter | 26 of 21,000 sampled rows carry one, too few callers for a parameter on two tools and a code table. Text search still finds COVID-19 awards |
 | Two IC attributions, administering by default | It matches the source's own filter. The funding view answers a different question and must be asked for |
 | `active_only` can't be combined with `fiscal_years` | The source returns the union, the opposite of what the caller means |
 | Misses are results everywhere | The source can't say why nothing was found, so an error would claim more than is known |
 | One queued request per tool call | It makes a plain queue fair without priorities |
-| A 403 counts as a rate limit and closes the queue | NIH blocks addresses. More requests would prolong it |
+| A 403 counts as a rate limit and closes the queue | NIH blocks addresses. More requests would prolong it. If NIH ever answered one search with a 403 because of its content, every caller would wait a minute for it; no odd text tried so far has done that |
 | One hour of cache, no setting | Data changes weekly. An hour covers retries and resumed cohorts without serving stale awards for long |
 | No abstract snippet in search | The first lines of an abstract are usually boilerplate, and the source sends the whole text anyway. Full abstracts are one flag away |
 | `terms` is never requested | It is most of a 30 KB row, and `pref_terms` carries the indexed concepts in less space |
 | Drop removes the whole canvas | The tables depend on each other, and only this frees a slot |
 | 100,000 rows per canvas | It holds a full fiscal year of every agency. Without a bound, one caller could fill the process's memory |
+| Ten calls in line and 100 cohorts per canvas | A waiting merge holds up to 5,000 rows, and every answer lists every cohort with its filters. Both would otherwise grow without end |
+| A query result over 50 million characters is refused | 10,000 whole award-years come to about 8 million. Writing out a few hundred ends the process, and every caller's canvas with it. Neither the row limit nor the engine's memory bounds one value |
+| A caller's mistakes are logged as `notice` | At `error` they would hide the faults an operator has to look at |
 | Patents and clinical studies left out | NIH's bulk files have them, but no stable, documented download path was found |

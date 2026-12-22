@@ -6,22 +6,14 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it, vi } from 'vitest';
-import type { CallBudget } from '@/services/reporter/call-budget.js';
 import { getReporterService, isRetryable } from '@/services/reporter/reporter-service.js';
 import { projectRows } from '../../fixtures/source-rows.js';
-import { openCall, openCallsWithDeadline } from '../../helpers/calls.js';
+import { openCall, openCallsWithDeadline, searchYear } from '../../helpers/calls.js';
 import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
 
 useFakeClock();
 const nih = useFakeNih();
-
-/** A search unlike any with another year, so that nothing is shared or cached. */
-const searchYear = (year: number, call: CallBudget = openCall()) =>
-  getReporterService().searchProjects(
-    { criteria: { fiscal_years: [year] }, fields: [], limit: 25 },
-    call,
-  );
 
 const readAll = (agency: string) =>
   getReporterService().readAllProjects(

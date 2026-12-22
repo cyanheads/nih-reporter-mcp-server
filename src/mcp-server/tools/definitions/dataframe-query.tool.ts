@@ -12,8 +12,8 @@ import type { ToolGates } from '@/config/server-config.js';
 import { canvasNotFound, getFundingStore } from '@/services/funding/funding-store.js';
 import { createCallBudget } from '@/services/reporter/call-budget.js';
 import { countInput } from '../count-input.js';
-import { clampedSchema, renderClamped } from '../input-notes.js';
-import { inline, LINE_BREAK, NOT_REPORTED } from '../markdown-text.js';
+import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
+import { LINE_BREAK } from '../markdown-text.js';
 
 const NAME = 'nihreporter_dataframe_query';
 
@@ -38,14 +38,18 @@ const REFUSALS = {
 const refusal = <const Reason extends keyof typeof REFUSALS>(reason: Reason) => ({
   reason,
   code: JsonRpcErrorCode.ValidationError as const,
+  severity: 'notice' as const,
   when: REFUSALS[reason],
   recovery: `Send one read-only SELECT over the staged tables with ${NAME}.`,
   thrownBy: 'service' as const,
 });
 
-/** A value of a result, whole: unlike award text, its spacing and line breaks can be what was asked for. */
+/**
+ * A value of a result, whole: unlike award text, its spacing and line breaks can be what was asked for. A null
+ * can come from the query itself, so it isn't said to be missing at NIH.
+ */
 function valueCell(value: unknown): string {
-  if (value === null || value === undefined) return NOT_REPORTED;
+  if (value === null || value === undefined) return 'NULL';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   return text.split(LINE_BREAK).map(escapeMarkdownInline).join('<br>');
@@ -89,13 +93,14 @@ export function buildDataframeQueryTool(gates: ToolGates) {
     },
     enrichmentTrailer: {
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     errors: [
       {
         reason: 'canvas_not_found',
         code: JsonRpcErrorCode.NotFound,
+        severity: 'notice',
         when: 'The canvas expired or never existed.',
         recovery:
           'Run nihreporter_analyze_funding again with the same filters and fact_limit 0 to stage the rows, then use the canvas_id it returns.',
@@ -104,6 +109,7 @@ export function buildDataframeQueryTool(gates: ToolGates) {
       {
         reason: 'missing_table',
         code: JsonRpcErrorCode.NotFound,
+        severity: 'notice',
         when: 'The SQL names a table that is not staged.',
         recovery:
           'List the staged tables with nihreporter_dataframe_describe and use one of those names.',
@@ -112,6 +118,7 @@ export function buildDataframeQueryTool(gates: ToolGates) {
       {
         reason: 'invalid_sql',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'The SELECT names a column or function that is not there, or is otherwise malformed.',
         recovery:
           'Fix the part of the SQL the message names. nihreporter_dataframe_describe lists columns and types.',
@@ -120,7 +127,8 @@ export function buildDataframeQueryTool(gates: ToolGates) {
       {
         reason: 'sql_execution_error',
         code: JsonRpcErrorCode.ValidationError,
-        when: 'The SELECT fails on the rows it reads, or needs too much memory.',
+        severity: 'notice',
+        when: 'The SELECT fails on the rows it reads, needs too much memory, or returns too much to send.',
         recovery:
           'Fix the expression the message names, or filter out the rows that break it, then call nihreporter_dataframe_query again.',
         thrownBy: 'service',

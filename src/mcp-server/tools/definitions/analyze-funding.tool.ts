@@ -28,6 +28,7 @@ import {
   canvasNotFound,
   getFundingStore,
   MAX_COHORT_ROWS,
+  MAX_COHORTS,
   MAX_STAGED_ROWS,
 } from '@/services/funding/funding-store.js';
 import { createCallBudget } from '@/services/reporter/call-budget.js';
@@ -35,6 +36,7 @@ import { PROJECT_WINDOW } from '@/services/reporter/reporter-service.js';
 import { type Clamped, countInput } from '../count-input.js';
 import {
   awardRowSchema,
+  type BreakdownOutput,
   breakdownSchema,
   fundingTotalsSchema,
   limitBreakdown,
@@ -50,11 +52,12 @@ import {
   renderAppliedFilters,
   renderClamped,
   renderCodeResolution,
+  renderNotice,
   renderUnmatchedValues,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
-import { inline, integer } from '../markdown-text.js';
+import { inline, integer, yesNo } from '../markdown-text.js';
 import { blankAsUnset, listWithDefault } from '../optional-input.js';
 import {
   appliedFilters,
@@ -77,11 +80,15 @@ export const cohortSchema = z
     cohort_id: z
       .string()
       .describe('Id of the cohort, the same whenever the same filters are sent.'),
-    filters: appliedFiltersSchema,
+    filters: appliedFiltersSchema.describe(
+      'Every filter in effect, with codes as sent to RePORTER and defaults filled in. include_subprojects is set by the tool: true with text or spending_categories, which can match a subproject alone, and false otherwise, so that money stays with the institution that holds the parent award.',
+    ),
     matched_rows: z
       .number()
       .int()
-      .describe('Rows RePORTER matches to the filters, subprojects that do not count included.'),
+      .describe(
+        'Rows RePORTER matches to the filters. Subprojects are among them, counted or not, only when filters has include_subprojects true.',
+      ),
     read_rows: z.number().int().describe('How many of those rows have been read so far.'),
     complete: z.boolean().describe('True once every matched row has been read.'),
   })
@@ -100,7 +107,7 @@ export function renderCohort({
   read_rows,
 }: Cohort): string[] {
   return [
-    `**Cohort:** ${code(cohort_id)}. **Rows read:** ${read_rows} of ${matched_rows} matched. **Complete:** ${complete ? 'yes' : 'no'}.`,
+    `**Cohort:** ${code(cohort_id)}. **Rows read:** ${read_rows} of ${matched_rows} matched. **Complete:** ${yesNo(complete)}.`,
     '',
     renderAppliedFilters(filters),
     '',
@@ -147,9 +154,19 @@ const stagedSchema = z.object({
 /** The errors that only a canvas can raise. They name the dataframe tools, which exist only beside one. */
 const CANVAS_ERRORS = [
   {
+    reason: 'canvas_busy',
+    code: JsonRpcErrorCode.RateLimited,
+    when: 'Too many calls are already waiting for the canvas.',
+    retryable: true,
+    recovery:
+      'Wait a few seconds, then repeat the same call. Send the calls for one canvas one at a time.',
+    thrownBy: 'service',
+  },
+  {
     reason: 'canvas_full',
     code: JsonRpcErrorCode.ValidationError,
-    when: `Staging the cohort would bring the canvas past ${integer.format(MAX_STAGED_ROWS)} rows, or its cohorts past ${integer.format(MAX_COHORT_ROWS)} rows between them.`,
+    severity: 'notice',
+    when: `Staging the cohort would bring the canvas past ${integer.format(MAX_STAGED_ROWS)} rows or ${MAX_COHORTS} cohorts, or its cohorts past ${integer.format(MAX_COHORT_ROWS)} rows between them.`,
     recovery:
       'Start a new canvas by omitting canvas_id, or narrow the cohort. Staged rows stay available to nihreporter_dataframe_query.',
     thrownBy: 'service',
@@ -157,6 +174,7 @@ const CANVAS_ERRORS = [
   {
     reason: 'canvas_not_found',
     code: JsonRpcErrorCode.NotFound,
+    severity: 'notice',
     when: 'The canvas expired or never existed.',
     recovery:
       'Call nihreporter_analyze_funding without canvas_id to start again; rows read in the last hour come from cache.',
@@ -210,6 +228,7 @@ function totalsNotices(
       standIns === 1
         ? "1 subproject matched where its parent award didn't, and is counted in its place."
         : `${standIns} subprojects matched where their parent award didn't, and are counted in place of their parents.`,
+      "NIH's amounts for a center's subprojects can add up to more than the center's own award.",
     );
   }
   if (filters.agency_role === 'funding') {
@@ -252,9 +271,31 @@ function withoutFunders({ funders: _funders, ...awardYear }: AwardRow): AwardYea
 
 /** Guidance with the canvas id as code. A stand-in without punctuation takes its place while the rest is escaped. */
 function renderGuidance(guidance: string | null, canvasId: string | undefined): string {
-  if (guidance === null) return 'none';
+  if (guidance === null) return 'none, since every row has been read';
   if (canvasId === undefined) return inline(guidance);
   return inline(guidance.replace(canvasId, 'CANVASID')).replace('CANVASID', code(canvasId));
+}
+
+interface Lists {
+  award_years: readonly unknown[];
+  breakdowns: readonly BreakdownOutput[];
+  staged: { combined_breakdowns: readonly BreakdownOutput[] } | null;
+  totals: FundingTotals | null;
+}
+
+/** The lists of an answer that a limit cut short. Award-years left out whole, as `fact_limit` 0 asks, aren't one. */
+function cutLists({ award_years, breakdowns, staged, totals }: Lists): string[] {
+  const cut = (lists: readonly BreakdownOutput[], suffix = '') =>
+    lists
+      .filter(({ group_count, shown }) => shown < group_count)
+      .map(({ dimension }) => `by ${dimension}${suffix}`);
+  return [
+    ...(award_years.length > 0 && award_years.length < (totals?.award_years ?? 0)
+      ? ['award-years']
+      : []),
+    ...cut(breakdowns),
+    ...cut(staged?.combined_breakdowns ?? [], ' over all cohorts'),
+  ];
 }
 
 function renderStaged(staged: z.infer<typeof stagedSchema> | null): string[] {
@@ -347,7 +388,11 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
             .nullable()
             .describe('The canvas the rows were staged on, or null when they were not.')
         : z.null().describe('Always null: this deployment keeps no rows between calls.'),
-      truncated: z.boolean().describe('True when a breakdown or award_years was cut at its limit.'),
+      truncated: z
+        .boolean()
+        .describe(
+          'True when a breakdown or award_years was cut at its limit. Leaving award_years out with fact_limit 0 does not count.',
+        ),
       guidance: z.string().nullable().describe('What to call next, or null when nothing is left.'),
     }),
 
@@ -361,13 +406,14 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       code_resolution: { render: renderCodeResolution },
       unmatched_values: { render: renderUnmatchedValues },
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     errors: [
       {
         reason: 'no_filters',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'No filter was given.',
         recovery:
           'Add fiscal_years, agencies, or another filter, then call nihreporter_analyze_funding again.',
@@ -376,14 +422,16 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       {
         reason: 'unknown_code',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'RePORTER holds no row for a code in any year.',
         recovery:
-          'Pick a suggested value, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a nihreporter_search_projects row.',
+          'Pick a suggested value if this error has one, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a nihreporter_search_projects row.',
         thrownBy: 'service',
       },
       {
         reason: 'ambiguous_code',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'A secondary institute code was given.',
         recovery:
           'Send the parent abbreviation named in this error if the wider set is acceptable. To keep one code only, pick rows by administering_ic.code in nihreporter_search_projects. nihreporter_list_reference topic ics shows how codes map.',
@@ -392,6 +440,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       {
         reason: 'too_many_unlisted_codes',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'More than five values need a check at RePORTER, study sections included.',
         recovery:
           'Send at most five unlisted codes per call. List known ones with nihreporter_list_reference.',
@@ -400,6 +449,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: "A project_nums value isn't a grant number.",
         recovery:
           'Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project.',
@@ -408,6 +458,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       {
         reason: 'conflicting_filters',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'active_only with fiscal_years, match_all_categories without categories, or agency_role "funding" without agencies.',
         recovery: canvasEnabled
           ? 'Drop the input named in this error, or add the one it needs. With active_only, drop fiscal_years to total every active award, or drop active_only and filter is_active on the staged award_years table with nihreporter_dataframe_query.'
@@ -417,14 +468,25 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       {
         reason: 'invalid_range',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'A minimum above its maximum, a from after its to, a date filter with neither, or a date field given twice.',
         recovery:
           'Correct the range named in this error and call nihreporter_analyze_funding again.',
         thrownBy: 'service',
       },
       {
+        reason: 'invalid_text',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'text has no one reading, as with an open quote or an operator that joins nothing.',
+        recovery:
+          'Correct text as this error says and call nihreporter_analyze_funding again. nihreporter_list_reference topic text_search has the syntax.',
+        thrownBy: 'service',
+      },
+      {
         reason: 'cohort_too_large',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: `More than ${integer.format(canvasEnabled ? PROJECT_WINDOW : ROWS_PER_CALL)} rows match.`,
         recovery: canvasEnabled
           ? 'Split it by fiscal_years, or by institute in agencies when a year is still too large or active_only is set, which excludes fiscal_years. Call nihreporter_analyze_funding once per slice with fact_limit 0 so that every slice is staged, starting without a canvas_id and passing the one it returns to each later call. The split is complete when staged.rows equals the matched_rows in this error.'
@@ -461,7 +523,10 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
             ...toCriteria(filters),
             ...(!readsSubprojects && { exclude_subprojects: true }),
           },
-          filters: appliedFilters(filters),
+          filters: [
+            ...appliedFilters(filters),
+            { filter: 'include_subprojects', values: [String(readsSubprojects)] },
+          ],
           stages: (rows) => canvasEnabled && (facts.value === 0 || rows > facts.value),
           store,
         },
@@ -501,7 +566,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       }
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
-      return {
+      const answer = {
         cohort,
         totals: own?.totals ?? null,
         breakdowns: own?.breakdowns ?? [],
@@ -516,16 +581,12 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
           combined_breakdowns: combined?.breakdowns ?? [],
           next_step: NEXT_STEP,
         },
-        truncated:
-          awardYears.length < countedRows.length ||
-          [...(own?.breakdowns ?? []), ...(combined?.breakdowns ?? [])].some(
-            ({ group_count, shown }) => shown < group_count,
-          ),
         guidance:
           staged && !cohort.complete
             ? `Read ${cohort.read_rows} of ${cohort.matched_rows} rows. Call nihreporter_analyze_funding again with the same filters and canvas_id ${staged.canvasId}. Totals appear once every row is read.`
             : null,
       };
+      return { ...answer, truncated: cutLists(answer).length > 0 };
     },
 
     format: ({ award_years, breakdowns, cohort, guidance, staged, totals, truncated }) => [
@@ -537,7 +598,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
           ...renderCohort(cohort),
           `**Guidance:** ${renderGuidance(guidance, staged?.canvas_id)}`,
           '',
-          `**Truncated:** ${truncated ? 'yes, a list below was cut at its limit' : 'no'}`,
+          `**Truncated:** ${truncated ? `yes: ${cutLists({ award_years, breakdowns, staged, totals }).join(', ')}` : 'no'}`,
           '',
           '### Totals',
           '',
@@ -545,9 +606,9 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
           '### Breakdowns',
           '',
           ...(breakdowns.length > 0 ? breakdowns.flatMap(renderBreakdown) : ['None.', '']),
-          '### Award-years',
+          `### Award-years (${totals ? `${award_years.length} of ${totals.award_years} listed` : 'none until every row has been read'})`,
           '',
-          ...(award_years.length > 0 ? renderAwardRows(award_years) : ['None listed.', '']),
+          ...renderAwardRows(award_years),
           '### Staged rows',
           '',
           ...renderStaged(staged),

@@ -7,6 +7,9 @@
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { NameCriterion, UpstreamInvestigator } from '@/services/reporter/types.js';
 
+/** The largest investigator profile id: the source reads ids into 32 bits. */
+export const MAX_PROFILE_ID = 2_147_483_647;
+
 /** How well a person fits a typed name: equal on every part given, or only containing them. */
 export type NameMatch = 'exact' | 'partial';
 

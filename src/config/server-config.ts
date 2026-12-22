@@ -83,11 +83,19 @@ export function readToolGates(): ToolGates {
 }
 
 /**
- * Turns the canvas on unless the operator chose a provider: the framework's own default is off, and DuckDB
- * ships with this server. Call it before `createApp()`, which reads the variable this writes.
+ * What this server sets where the framework's default doesn't fit. DuckDB ships with it, so the canvas is on.
+ * A full canvas of 100,000 rows works in half of 256 MB, and a server shared by many callers holds many canvases.
  */
-export function applyCanvasDefault(): void {
-  process.env[CANVAS_PROVIDER] = parseEnvConfig(z.object({ provider: CanvasProviderSchema }), {
-    provider: CANVAS_PROVIDER,
-  }).provider;
+const CANVAS_DEFAULTS = {
+  [CANVAS_PROVIDER]: 'duckdb',
+  CANVAS_DEFAULT_MEMORY_LIMIT_MB: '256',
+} as const;
+
+/** Fills in the canvas variables the operator left unset. Call it before `createApp()`, which reads them. */
+export function applyCanvasDefaults(): void {
+  for (const [variable, value] of Object.entries(CANVAS_DEFAULTS)) {
+    process.env[variable] = parseEnvConfig(z.object({ value: z.string().default(value) }), {
+      value: variable,
+    }).value;
+  }
 }

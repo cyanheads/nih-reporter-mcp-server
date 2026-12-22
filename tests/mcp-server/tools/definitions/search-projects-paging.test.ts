@@ -178,7 +178,8 @@ describe('notices', () => {
     "NIH puts spending categories on a center's subprojects, which are left out here. Set include_subprojects to see them.";
   const SUBPROJECTS =
     "Subproject amounts are already inside their parent's amount. Don't add these rows up.";
-  const TIES = 'This sort has no guaranteed tie-break. Use sort "appl_id" to walk a full set.';
+  const TIES =
+    'Paging on in this sort can repeat some rows and miss others. Use sort "appl_id" to walk a full set.';
   const year = (from: string) =>
     `This set holds no award from ${from}. NIH assigns spending categories to its own awards only, from FY2008, after the year has closed, so an empty year can be missing data and not zero funding.`;
 
@@ -226,13 +227,15 @@ describe('notices', () => {
   });
 
   it.each(['relevance', 'award_amount', 'fiscal_year', 'project_start', 'award_notice'] as const)(
-    'warn past the first page of a sort by %s',
+    'warn wherever a sort by %s has another page before or after it',
     async (sort) => {
       nih.projects(projectRows(3));
       const first = await search({ text: 'rows', sort, limit: 1 });
-      const second = await search({ text: 'rows', sort, limit: 1, offset: 1 });
-      expect(first.notice).toBeUndefined();
-      expect(second.notice).toBe(TIES);
+      const last = await search({ text: 'rows', sort, limit: 1, offset: 2 });
+      const whole = await search({ text: 'rows', sort });
+      expect(first.notice).toBe(TIES);
+      expect(last.notice).toBe(TIES);
+      expect(whole.notice).toBeUndefined();
     },
   );
 

@@ -7,11 +7,9 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AwardRow } from '@/services/funding/award-row.js';
 import type { StagedData } from '@/services/funding/funding-store.js';
 import { centerRow, fundedRow, fundedRows, subprojectRow } from '../../fixtures/funded-rows.js';
-import type { SourceProject } from '../../fixtures/source-rows.js';
-import { award } from '../../helpers/award-rows.js';
+import { awards } from '../../helpers/award-rows.js';
 import { openCall } from '../../helpers/calls.js';
 import {
   failWrite,
@@ -46,8 +44,6 @@ const A = 'a'.repeat(12);
 const B = 'b'.repeat(12);
 const C = 'c'.repeat(12);
 
-const awards = (...rows: SourceProject[]): AwardRow[] => rows.map((row) => award(row));
-
 const whole = (cohort_id: string, matched_rows: number) => ({
   cohort_id,
   filters: [],
@@ -72,13 +68,13 @@ describe('a write that fails under the first cohort of a canvas', () => {
     const rows = awards(fundedRow(1001, 100), fundedRow(1002, 250));
 
     failWrite(step);
-    const error = await rejectionOf(store.merge(canvas, whole(A, 2), rows, ctx));
+    const error = await rejectionOf(store.merge(canvas, whole(A, 2), rows, openCall()));
     expect(error.code).toBe(JsonRpcErrorCode.DatabaseError);
     expect(error.message).not.toContain(SECRET_PATH);
     expect(await store.position(canvas, A, openCall())).toBeNull();
     expect((await describeCanvas(canvas.canvasId)).cohorts).toEqual([]);
 
-    const repaired = await store.merge(canvas, whole(A, 2), rows, ctx);
+    const repaired = await store.merge(canvas, whole(A, 2), rows, openCall());
     expect(repaired.cohorts.get(A)).toMatchObject({ complete: true, read_rows: 2 });
     expect(await store.load(canvas, openCall())).toEqual(repaired);
     expect(await rowsOf(canvas.canvasId, COUNTED)).toEqual([{ dollars: 350, n: '2' }]);
@@ -157,13 +153,18 @@ describe('a write that fails under a cohort that was complete', () => {
     const store = fundingStore();
     const ctx = createMockContext();
     const canvas = await store.create(ctx);
-    await store.merge(canvas, whole(A, 2), awards(fundedRow(1001, 1), fundedRow(1002, 2)), ctx);
-    await store.merge(canvas, whole(B, 1), awards(fundedRow(3001, 32)), ctx);
+    await store.merge(
+      canvas,
+      whole(A, 2),
+      awards(fundedRow(1001, 1), fundedRow(1002, 2)),
+      openCall(),
+    );
+    await store.merge(canvas, whole(B, 1), awards(fundedRow(3001, 32)), openCall());
 
     // Row 1002 left the set. Its row goes before the list that names it does.
     failWrite('cohort_members');
     const again = awards(fundedRow(1001, 1), fundedRow(1004, 8));
-    await rejectionOf(store.merge(canvas, whole(A, 2), again, ctx));
+    await rejectionOf(store.merge(canvas, whole(A, 2), again, openCall()));
     expect(await store.position(canvas, A, openCall())).toEqual({
       complete: false,
       lastApplId: null,
@@ -171,7 +172,7 @@ describe('a write that fails under a cohort that was complete', () => {
       rowsRead: 0,
     });
 
-    await store.merge(canvas, whole(A, 2), again, ctx);
+    await store.merge(canvas, whole(A, 2), again, openCall());
     expect(await store.position(canvas, A, openCall())).toMatchObject({
       complete: true,
       lastApplId: 1004,
@@ -304,17 +305,12 @@ describe('two calls on one canvas', () => {
     const caller = new AbortController();
     const held = holdWrite('award_years_all');
 
-    const first = store.merge(canvas, whole(A, 1), awards(fundedRow(1001, 1)), createMockContext());
+    const first = store.merge(canvas, whole(A, 1), awards(fundedRow(1001, 1)), openCall());
     await held.reached;
     const second = rejectionOf(
-      store.merge(
-        canvas,
-        whole(B, 1),
-        awards(fundedRow(1002, 2)),
-        createMockContext({ signal: caller.signal }),
-      ),
+      store.merge(canvas, whole(B, 1), awards(fundedRow(1002, 2)), openCall(caller.signal)),
     );
-    const third = store.merge(canvas, whole(C, 1), awards(fundedRow(1003, 4)), createMockContext());
+    const third = store.merge(canvas, whole(C, 1), awards(fundedRow(1003, 4)), openCall());
 
     caller.abort();
     // It leaves at once, while the first is still writing.
@@ -330,14 +326,9 @@ describe('two calls on one canvas', () => {
     const canvas = await store.create(createMockContext());
     failWrite('award_years_all');
     const first = rejectionOf(
-      store.merge(canvas, whole(A, 1), awards(fundedRow(1001, 1)), createMockContext()),
+      store.merge(canvas, whole(A, 1), awards(fundedRow(1001, 1)), openCall()),
     );
-    const second = store.merge(
-      canvas,
-      whole(B, 1),
-      awards(fundedRow(1002, 2)),
-      createMockContext(),
-    );
+    const second = store.merge(canvas, whole(B, 1), awards(fundedRow(1002, 2)), openCall());
     expect((await first).code).toBe(JsonRpcErrorCode.DatabaseError);
     expect([...(await second).cohorts.keys()]).toEqual([B]);
   });
@@ -349,17 +340,84 @@ describe('two calls on one canvas', () => {
       store.create(createMockContext()),
     ]);
     const held = holdWrite('award_years_all');
-    const slow = store.merge(one, whole(A, 1), awards(fundedRow(1001, 1)), createMockContext());
+    const slow = store.merge(one, whole(A, 1), awards(fundedRow(1001, 1)), openCall());
     await held.reached;
-    const quick = await store.merge(
-      other,
-      whole(A, 1),
-      awards(fundedRow(1001, 1)),
-      createMockContext(),
-    );
+    const quick = await store.merge(other, whole(A, 1), awards(fundedRow(1001, 1)), openCall());
     expect(quick.cohorts.get(A)?.complete).toBe(true);
     held.release();
     await slow;
+  });
+});
+
+describe('a canvas with ten calls in line', () => {
+  it('turns the next one away at once, and serves the ten', async () => {
+    nih.projects(servedBy({ 2023: fundedRows(2001, 4, 10), 2024: fundedRows(1001, 3, 1) }));
+    const canvas_id = canvasOf(await analyze({ fact_limit: 0, fiscal_years: [2024] }));
+    const held = holdWrite('award_years_all');
+    const writing = analyze({ canvas_id, fiscal_years: [2023] });
+    await held.reached;
+    const inLine = Array.from({ length: 10 }, () => describeCanvas(canvas_id));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const refusals = await Promise.all([
+      failureOf(tools.describe, { canvas_id }),
+      failureOf(tools.analyze, { canvas_id, fiscal_years: [2024] }),
+    ]);
+    for (const { code, data, message, text } of refusals) {
+      expect(code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(data).toMatchObject({ reason: 'canvas_busy', retryable: true });
+      expect(message).toMatch(/10 calls are already waiting/);
+      expect(text).toContain(data.recovery?.hint);
+    }
+    held.release();
+    expect((await writing).cohort.complete).toBe(true);
+    for (const { cohorts } of await Promise.all(inLine)) expect(cohorts).toHaveLength(2);
+  });
+});
+
+describe('a cohort read whole while other calls take the canvas', () => {
+  /** Reads FY2023 for a canvas that holds FY2024. While its page is on the way, another call starts to write. */
+  async function readWhileWriting(crowd: number) {
+    nih.projects(servedBy({ 2024: fundedRows(1001, 3, 1) }));
+    const canvas_id = canvasOf(await analyze({ fact_limit: 0, fiscal_years: [2024] }));
+    const canvas = await fundingStore().open(canvas_id, createMockContext());
+    const held = holdWrite('award_years_all');
+    const others: Promise<unknown>[] = [];
+    nih.projects((request) => {
+      others.push(
+        fundingStore().merge(canvas, whole(B, 1), awards(fundedRow(3001, 1)), openCall()),
+        ...Array.from({ length: crowd }, () => describeCanvas(canvas_id)),
+      );
+      return pageOf(fundedRows(2001, 4, 10), request);
+    });
+    holdDeadlines();
+    const answer = analyze({ canvas_id, fiscal_years: [2023] });
+    await held.reached;
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+    return { answer, canvas_id, held, others };
+  }
+
+  it('is totalled without being staged once its time runs out in line', async () => {
+    const { answer, canvas_id, held, others } = await readWhileWriting(0);
+    passDeadlines();
+    const { cohort, notice, staged, totals } = await answer;
+    expect(cohort).toMatchObject({ complete: true, read_rows: 4 });
+    expect(totals).toMatchObject({ award_years: 4, total_award_amount: 40 });
+    expect(staged).toBeNull();
+    expect(notice).toMatch(/canvas stayed busy/);
+    held.release();
+    await Promise.all(others);
+    expect((await describeCanvas(canvas_id)).cohorts).toHaveLength(2);
+  });
+
+  it('is totalled without being staged when the line is full', async () => {
+    const { answer, held, others } = await readWhileWriting(10);
+    const { notice, staged, totals } = await answer;
+    expect(totals).toMatchObject({ award_years: 4, total_award_amount: 40 });
+    expect(staged).toBeNull();
+    expect(notice).toMatch(/calls were already waiting for the canvas/);
+    held.release();
+    await Promise.all(others);
   });
 });
 
@@ -386,7 +444,7 @@ describe('a cohort read again by another call while this one reads', () => {
         canvas,
         { ...whole(cohort_id, 599), filters },
         awards(...after),
-        ctx,
+        openCall(),
       );
       return pageOf(before, request);
     });

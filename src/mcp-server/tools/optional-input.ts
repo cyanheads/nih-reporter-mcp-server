@@ -10,6 +10,14 @@ function isBlank(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === 'string' && !value.trim());
 }
 
+/** Text with typeset quotes and hyphens as typed ones, which are all the source accepts. */
+export function plainPunctuation(text: string): string {
+  return text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2010-\u2013\u2212]/g, '-');
+}
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -23,9 +31,9 @@ function digitsAsText(value: unknown): unknown {
   return Number.isSafeInteger(value) ? String(value) : value;
 }
 
-/** One list entry, trimmed, and respelled only when that is what makes the item schema accept it. */
+/** One list entry, trimmed, in plain punctuation, and respelled only when that is what makes the item schema accept it. */
 function readEntry(entry: unknown, item: z.ZodType): unknown {
-  const value = typeof entry === 'string' ? entry.trim() : entry;
+  const value = typeof entry === 'string' ? plainPunctuation(entry.trim()) : entry;
   if (item.safeParse(value).success) return value;
   const respelled = typeof value === 'string' ? parseJson(value) : digitsAsText(value);
   return item.safeParse(respelled).success ? respelled : value;
@@ -50,13 +58,13 @@ export function blankAsUnset<S extends z.ZodType>(schema: S) {
   return z.preprocess((value) => (isBlank(value) ? undefined : value), schema);
 }
 
-/** Optional text, trimmed. */
+/** Optional text, trimmed and in plain punctuation. */
 export function optionalText(description: string) {
   return z
     .preprocess((value) => {
       const text = digitsAsText(value);
       if (isBlank(text)) return;
-      return typeof text === 'string' ? text.trim() : text;
+      return typeof text === 'string' ? plainPunctuation(text.trim()) : text;
     }, z.string().optional())
     .describe(description);
 }

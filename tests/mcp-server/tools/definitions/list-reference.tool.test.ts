@@ -206,6 +206,12 @@ describe('details', () => {
     );
   });
 
+  it('say that every year of an intramural project is of the type for new awards', async () => {
+    expect(await detailsOf({ topic: 'award_types' }, '1')).toMatch(/intramural.*every year/i);
+    const { data } = await look({ topic: 'award_types' });
+    expect(data.entries.filter(({ details }) => details !== null)).toHaveLength(1);
+  });
+
   it('say which agencies publish no amounts', async () => {
     expect(await detailsOf({ topic: 'agencies' }, 'VA')).toMatch(/never/);
   });
@@ -340,6 +346,20 @@ describe('text topics', () => {
     expect(text).toContain(data.text);
     expect(readBack(text)).toContain(data.source);
     expect(text).toContain(data.as_of);
+  });
+
+  it('have no entries to page through, and say so', async () => {
+    const { data, text } = await look({ topic: 'amounts' });
+    expect(data).toMatchObject({ entries: [], next_offset: null, total: 0 });
+    expect(text).toContain('**Entries:** 0, since this topic is text.');
+    expect(text).not.toContain('0 of 0');
+  });
+
+  it('explain what a text search does with fields, spaces, and hyphens', async () => {
+    const { data } = await look({ topic: 'text_search' });
+    for (const part of ['meet in one of them', '`COVID-19`', 'side by side']) {
+      expect(data.text).toContain(part);
+    }
   });
 
   it('explain every operator and field of a text search', async () => {

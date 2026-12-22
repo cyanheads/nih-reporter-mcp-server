@@ -109,6 +109,10 @@ export function renderAppliedFilters(items: z.infer<typeof appliedFiltersSchema>
   );
 }
 
+export function renderNotice(notice: string): string {
+  return `> ${inline(notice)}`;
+}
+
 export function renderClamped(items: z.infer<typeof clampedSchema>): string {
   return renderList(
     'Counts served at their cap',

@@ -6,18 +6,12 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveCodes } from '@/services/codes/code-resolver.js';
-import { openCall } from '../../helpers/calls.js';
-import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
+import { useFakeClock } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
-import { type FilterInput, filtersFrom } from '../../helpers/filters.js';
+import { type FilterInput, filtersFrom, refusal, resolve } from '../../helpers/filters.js';
 
 useFakeClock();
 const nih = useFakeNih();
-
-const resolve = (input: FilterInput) => settle(resolveCodes(filtersFrom(input), openCall()));
-const refusal = (input: FilterInput) =>
-  settle(rejectionOf(resolveCodes(filtersFrom(input), openCall())));
 
 afterEach(() => {
   expect(nih.requests).toEqual([]);

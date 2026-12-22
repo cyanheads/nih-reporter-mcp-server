@@ -5,7 +5,7 @@
  * @module services/reporter/reporter-service
  */
 
-import type { z } from '@cyanheads/mcp-ts-core';
+import { z } from '@cyanheads/mcp-ts-core';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
@@ -132,7 +132,8 @@ export interface PublicationPage {
   total: number;
 }
 
-function reasonOf(error: unknown): unknown {
+/** The `data.reason` of a typed error, or undefined for any other throw. */
+export function reasonOf(error: unknown): unknown {
   return error instanceof McpError ? error.data?.reason : undefined;
 }
 
@@ -200,10 +201,19 @@ function emptyPagePastEnd(errorBody: unknown): string | undefined {
   return total && JSON.stringify({ meta: { total: Number(total) }, results: [] });
 }
 
+/** What NIH says is wrong with a request, which it sends as a list of short texts such as "Invalid org name". */
+function statedReasons(errorBody: unknown): string[] {
+  try {
+    return z.array(z.string()).parse(JSON.parse(String(errorBody)));
+  } catch {
+    return [];
+  }
+}
+
 /** Sorts a failed exchange into the reasons the tools declare. Aborts and unknown throws pass through. */
 function classifyExchangeError(error: unknown): unknown {
   if (!(error instanceof McpError)) return error;
-  const { errorSource, retryAfter, status } = error.data ?? {};
+  const { body, errorSource, retryAfter, status } = error.data ?? {};
   if (typeof status !== 'number') {
     if (error.code === JsonRpcErrorCode.ServiceUnavailable || errorSource === 'FetchTimeout') {
       return reasonOf(error) ? error : unavailable('NIH RePORTER did not answer.', error);
@@ -224,10 +234,11 @@ function classifyExchangeError(error: unknown): unknown {
   if (status < 400 || status === 404 || status === 405 || status === 410) {
     return unexpectedResponse();
   }
-  return validationError(`NIH RePORTER rejected the request (HTTP ${status}).`, {
-    reason: 'upstream_rejected',
-    status,
-  });
+  const stated = statedReasons(body);
+  return validationError(
+    `NIH RePORTER rejected the request (HTTP ${status})${stated.length > 0 ? `: ${stated.join('; ')}` : ''}.`,
+    { reason: 'upstream_rejected', status, ...(stated.length > 0 && { stated_reasons: stated }) },
+  );
 }
 
 /** Settles with `promise`, or rejects with the signal's reason if that comes first. */

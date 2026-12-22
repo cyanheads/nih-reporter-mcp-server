@@ -6,7 +6,6 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it, vi } from 'vitest';
-import type { CallBudget } from '@/services/reporter/call-budget.js';
 import {
   disposeReporterService,
   getReporterService,
@@ -14,18 +13,12 @@ import {
   isRetryable,
 } from '@/services/reporter/reporter-service.js';
 import { projectRows } from '../../fixtures/source-rows.js';
-import { openCall, openCallWithTimeLeft } from '../../helpers/calls.js';
+import { openCall, openCallWithTimeLeft, searchYear } from '../../helpers/calls.js';
 import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
 
 useFakeClock();
 const nih = useFakeNih();
-
-const searchYear = (year: number, call: CallBudget) =>
-  getReporterService().searchProjects(
-    { criteria: { fiscal_years: [year] }, fields: [], limit: 25 },
-    call,
-  );
 
 const NEVER = { delayMs: Number.POSITIVE_INFINITY };
 

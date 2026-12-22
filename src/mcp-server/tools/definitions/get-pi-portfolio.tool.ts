@@ -12,7 +12,6 @@ import { aggregateAwards, type Dimension } from '@/services/funding/aggregate-aw
 import {
   AWARD_ROW_FIELDS,
   type AwardRow,
-  cleanText,
   includeFields,
   latestFirst,
   personName,
@@ -25,7 +24,11 @@ import {
 } from '@/services/investigators/candidates.js';
 import { type CallBudget, createCallBudget } from '@/services/reporter/call-budget.js';
 import { readAllLinks } from '@/services/reporter/read-all-links.js';
-import { getReporterService, MAX_PAGE_ROWS } from '@/services/reporter/reporter-service.js';
+import {
+  getReporterService,
+  MAX_PAGE_ROWS,
+  PROJECT_WINDOW,
+} from '@/services/reporter/reporter-service.js';
 import type { ProjectCriteria, UpstreamProject } from '@/services/reporter/types.js';
 import { countInput } from '../count-input.js';
 import {
@@ -35,8 +38,8 @@ import {
   renderTotals,
 } from '../funding-output.js';
 import { clampedSchema, renderClamped } from '../input-notes.js';
-import { parseInvestigatorName } from '../investigator-name.js';
-import { cell, inline, integer, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
+import { MAX_PROFILE_ID, parseInvestigatorName } from '../investigator-name.js';
+import { allOf, cell, inline, integer, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
 import { optionalList, optionalText } from '../optional-input.js';
 import { parseProjectId } from '../project-id.js';
 import { projectRowSchema } from '../project-record.js';
@@ -54,26 +57,21 @@ const MAX_LINKS = 2 * MAX_PAGE_ROWS;
 /** Enough to recognize a person by. Their portfolio lists the rest. */
 const MAX_CANDIDATE_ORGANIZATIONS = 3;
 
-/** The source reads ids into 32 bits. */
-const MAX_PROFILE_ID = 2_147_483_647;
-
 const NAME_FIELDS = includeFields(['is_active', 'organization', 'principal_investigators']);
 
-const PORTFOLIO_FIELDS = [
-  ...AWARD_ROW_FIELDS,
-  ...includeFields(['principal_investigators', 'project_title']),
-];
-
-const allOf = new Intl.ListFormat('en-US', { type: 'conjunction' });
+const PORTFOLIO_FIELDS = [...AWARD_ROW_FIELDS, ...includeFields(['principal_investigators'])];
 
 function countOfAwardYears(count: number): string {
   return `${integer.format(count)} award-year${count === 1 ? '' : 's'}`;
 }
 
+/** The most candidates one answer lists. */
+const MAX_CANDIDATES = 100;
+
 const candidateLimit = countInput({
   name: 'candidate_limit',
   default: 10,
-  cap: 100,
+  cap: MAX_CANDIDATES,
   description: 'People to list for a name, the likeliest first.',
 });
 
@@ -335,7 +333,7 @@ function toProject(key: string, held: readonly NamedAward[]): Project {
   const latest = held[0];
   return {
     project_key: key,
-    title: cleanText(latest?.row.project_title),
+    title: latest?.award.title ?? null,
     activity_code: latest?.award.activity_code ?? null,
     administering_ic: latest?.award.administering_ic ?? null,
     role: latest?.isContact ? 'contact' : 'multi_pi',
@@ -491,6 +489,13 @@ function unidentifiedGuidance({ unidentifiedRows }: NameSearch): string[] {
   ];
 }
 
+/** How to see the candidates that a list of `shown` leaves out. */
+function howToSeeTheRest(shown: number): string {
+  return shown < MAX_CANDIDATES
+    ? 'Raise candidate_limit to see the rest.'
+    : `No call lists more than ${MAX_CANDIDATES}, so add a first name, org_name, or fiscal_years to reach the others.`;
+}
+
 /** How sure the step from a name to `only` is, and what the portfolio covers beyond the search. `shown` is how many candidates are listed. */
 function resolutionGuidance(search: NameSearch, only: Candidate, shown: number): string[] {
   const { candidates, query } = search;
@@ -508,14 +513,14 @@ function resolutionGuidance(search: NameSearch, only: Candidate, shown: number):
     guidance.push(
       `This is the only investigator named exactly "${query.name}". ${
         shown < candidates.length
-          ? `${others} ${others === 1 ? 'other matches' : 'others match'} in part, and candidates lists ${shown - 1} of them. Raise candidate_limit to see the rest.`
+          ? `${others} ${others === 1 ? 'other matches' : 'others match'} in part, and candidates lists ${shown - 1} of them. ${howToSeeTheRest(shown)}`
           : `candidates also lists ${others} whose name matches in part.`
       }`,
     );
   }
   if (narrowing.length > 0) {
     guidance.push(
-      `${allOf.format(narrowing)} only narrowed the name search, so someone outside it can share the name. This portfolio covers all of the person's awards.`,
+      `${allOf.format(narrowing)} only narrowed the name search, so candidates counts only the award-years inside it, and someone outside it can share the name. This portfolio covers all of the person's awards.`,
     );
   }
   return [...guidance, ...unidentifiedGuidance(search)];
@@ -525,12 +530,16 @@ function resolutionGuidance(search: NameSearch, only: Candidate, shown: number):
 function ambiguityGuidance(search: NameSearch, shown: number): string[] {
   const { candidates, complete, rowsMatched, rowsRead } = search;
   const exact = candidates.filter(({ name_match }) => name_match === 'exact').length;
+  const inSlices =
+    rowsMatched > PROJECT_WINDOW
+      ? `, a few fiscal_years at a time since a search reaches only its first ${integer.format(PROJECT_WINDOW)} rows`
+      : '';
   return [
     complete
       ? `${candidates.length} investigators match this name, ${exact === 0 ? 'none' : exact} of them exactly. Pick one by organizations and years and call again with their profile_id as pi_profile_id.`
-      : `This name matches ${countOfAwardYears(rowsMatched)} and only the newest ${integer.format(rowsRead)} were read, so people can be missing from candidates and their years and counts can be short. Add a first name, org_name, or fiscal_years, or call again with the profile_id of the right candidate as pi_profile_id. To list every match instead, walk nihreporter_search_projects with pi_name and sort "appl_id"; its rows carry profile ids.`,
+      : `This name matches ${countOfAwardYears(rowsMatched)} and only the newest ${integer.format(rowsRead)} were read, so people can be missing from candidates and their years and counts can be short. Add a first name, org_name, or fiscal_years, or call again with the profile_id of the right candidate as pi_profile_id. To list every match instead, walk nihreporter_search_projects with pi_name, include_subprojects true, and sort "appl_id"${inSlices}; its rows carry profile ids.`,
     ...(shown < candidates.length
-      ? [`Only the first ${shown} are listed. Raise candidate_limit to see the rest.`]
+      ? [`Only the first ${shown} are listed. ${howToSeeTheRest(shown)}`]
       : []),
     "Two entries can be one person, because NIH may have given someone more than one profile id. Each id's portfolio then covers only part of their awards.",
     ...unidentifiedGuidance(search),
@@ -686,6 +695,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       {
         reason: 'invalid_name',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'pi_name holds no letter.',
         recovery:
           'Send a name such as "Last, First", or a last name alone, and call nihreporter_get_pi_portfolio again.',
@@ -694,6 +704,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       {
         reason: 'one_selector_required',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'Both pi_profile_id and pi_name were given, or neither.',
         recovery:
           'Send exactly one of pi_name and pi_profile_id. With only a name, send pi_name: if several people match, the answer lists them with their profile ids.',
@@ -701,6 +712,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       {
         reason: 'conflicting_filters',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'org_name or fiscal_years was given with pi_profile_id.',
         recovery:
           'Drop org_name and fiscal_years when sending pi_profile_id. For a filtered view use nihreporter_search_projects with pi_profile_ids.',

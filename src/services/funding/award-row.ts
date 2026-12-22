@@ -4,6 +4,7 @@
  * @module services/funding/award-row
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { ColumnType } from '@cyanheads/mcp-ts-core/canvas';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 
@@ -64,6 +65,13 @@ export const AWARD_YEAR_COLUMNS = [
       "Id of a subproject within a multi-project center, whose parent award's amount already covers it, or null when the row is not a subproject.",
   },
   {
+    name: 'title',
+    type: 'VARCHAR',
+    nullable: true,
+    description:
+      'Title of the project on this award-year, which can change from year to year, or null when none is recorded.',
+  },
+  {
     name: 'fiscal_year',
     type: 'INTEGER',
     nullable: false,
@@ -101,7 +109,7 @@ export const AWARD_YEAR_COLUMNS = [
     type: 'VARCHAR',
     nullable: true,
     description:
-      'Application type, such as 1 for new, 3 for a supplement, or 5 for a noncompeting continuation, or null when none is recorded.',
+      'Application type, such as 1 for new, 3 for a supplement, or 5 for a noncompeting continuation, or null when none is recorded. Intramural projects carry 1 in every year.',
   },
   {
     name: 'funding_mechanism',
@@ -351,6 +359,7 @@ export const AWARD_ROW_FIELDS = includeFields([
   'project_end_date',
   'project_num',
   'project_start_date',
+  'project_title',
   'subproject_id',
 ]);
 
@@ -381,9 +390,12 @@ export function latestFirst(a: UpstreamProject, b: UpstreamProject): number {
   );
 }
 
-/** The date a source timestamp opens with, or null when it opens with none. */
+const CalendarDateSchema = z.iso.date();
+
+/** The date a source timestamp opens with, or null when it opens with none that a calendar has. */
 export function dateOnly(value: string | null | undefined): string | null {
-  return value?.match(/^\s*(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+  const parsed = CalendarDateSchema.safeParse(value?.trimStart().slice(0, 'YYYY-MM-DD'.length));
+  return parsed.success ? parsed.data : null;
 }
 
 const GRANT_CORE = /^[A-Z][A-Z0-9]{2}[A-Z]{2}\d{6}$/;
@@ -404,6 +416,7 @@ export function toAwardRow(row: UpstreamProject): AwardRow {
     core_project_num: coreProjectNum,
     project_num: projectNum,
     subproject_id: cleanText(row.subproject_id),
+    title: cleanText(row.project_title),
     fiscal_year: row.fiscal_year,
     agency_code: cleanText(row.agency_code),
     administering_ic: cleanText(row.agency_ic_admin?.abbreviation),

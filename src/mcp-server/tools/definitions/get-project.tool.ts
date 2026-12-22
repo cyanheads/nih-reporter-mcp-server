@@ -23,11 +23,12 @@ import {
 } from '@/services/reporter/reporter-service.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { countInput } from '../count-input.js';
-import { fundingTotalsSchema, renderTotals } from '../funding-output.js';
-import { clampedSchema, renderClamped } from '../input-notes.js';
-import { cell, inline, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
+import { awardRowSchema, fundingTotalsSchema, renderTotals } from '../funding-output.js';
+import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
+import { allOf, cell, inline, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
 import { type ProjectId, parseProjectId } from '../project-id.js';
 import {
+  contactOf,
   PROJECT_RECORD_FIELDS,
   projectRecordSchema,
   renderProjectRecord,
@@ -46,12 +47,10 @@ const MAX_NAMED_NUMBERS = 5;
 
 const HISTORY_FIELDS = [
   ...AWARD_ROW_FIELDS,
-  ...includeFields(['budget_start', 'principal_investigators', 'project_title']),
+  ...includeFields(['budget_start', 'principal_investigators']),
 ];
 
 const SUBPROJECT_FIELDS = includeFields(['award_amount', 'project_title', 'subproject_id']);
-
-const allOf = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
 const subprojectLimit = countInput({
   name: 'subproject_limit',
@@ -70,6 +69,11 @@ const publicationLimit = countInput({
 
 const record = projectRecordSchema.shape;
 
+const contactPiSchema = z
+  .string()
+  .nullable()
+  .describe('Contact principal investigator, or null when the row marks none.');
+
 const historyItemSchema = projectRecordSchema
   .pick({
     fiscal_year: true,
@@ -81,6 +85,10 @@ const historyItemSchema = projectRecordSchema
     budget_start: true,
     budget_end: true,
   })
+  .extend({
+    organization: awardRowSchema.shape.org_name,
+    contact_pi: contactPiSchema,
+  })
   .describe('One award-year.');
 
 const relatedProjectSchema = z
@@ -88,10 +96,7 @@ const relatedProjectSchema = z
     core_project_num: z.string().describe('Core project number of the other grant.'),
     activity_code: record.activity_code,
     title: record.title,
-    contact_pi: z
-      .string()
-      .nullable()
-      .describe('Contact principal investigator, or null when the row marks none.'),
+    contact_pi: contactPiSchema,
     first_fiscal_year: z.number().int().describe('Earliest fiscal year with an award.'),
     last_fiscal_year: z.number().int().describe('Latest fiscal year with an award.'),
     shares_investigator: z
@@ -284,6 +289,8 @@ function toHistoryItem(row: UpstreamProject): HistoryItem {
     is_active: award.is_active,
     budget_start: award.budget_start,
     budget_end: award.budget_end,
+    organization: award.organization?.name ?? null,
+    contact_pi: contactOf(award),
   };
 }
 
@@ -310,7 +317,7 @@ function relatedProjects({ others, own }: History): RelatedProject[] {
         core_project_num: core,
         activity_code,
         title,
-        contact_pi: investigators?.find((person) => person.is_contact)?.name ?? null,
+        contact_pi: contactOf({ investigators }),
         first_fiscal_year: Math.min(...years),
         last_fiscal_year: Math.max(...years),
         shares_investigator:
@@ -462,6 +469,8 @@ function renderHistory(items: readonly HistoryItem[]): string[] {
       'Active',
       'Budget start',
       'Budget end',
+      'Organization',
+      'Contact PI',
     ],
     items.map((item) => [
       String(item.fiscal_year),
@@ -472,6 +481,8 @@ function renderHistory(items: readonly HistoryItem[]): string[] {
       yesNo(item.is_active),
       cell(item.budget_start),
       cell(item.budget_end),
+      cell(item.organization),
+      cell(item.contact_pi),
     ]),
   );
 }
@@ -604,13 +615,14 @@ export function buildGetProjectTool(gates: ToolGates) {
     },
     enrichmentTrailer: {
       clamped: { render: renderClamped },
-      notice: { render: (notice) => `> ${inline(notice)}` },
+      notice: { render: renderNotice },
     },
 
     errors: [
       {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
         when: 'The value is not an award number, a core project number, a contract number, or an appl_id.',
         recovery:
           'Send a full core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',

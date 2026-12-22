@@ -1,13 +1,14 @@
 /**
- * @fileoverview The server's environment variables: defaults, bounds, strict switches, and the canvas default.
+ * @fileoverview The server's environment variables: defaults, bounds, strict switches, and the canvas defaults.
  * @module tests/config/server-config.test
  */
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyCanvasDefault, readToolGates } from '@/config/server-config.js';
+import { applyCanvasDefaults, readToolGates } from '@/config/server-config.js';
 
 const VARIABLES = [
+  'CANVAS_DEFAULT_MEMORY_LIMIT_MB',
   'CANVAS_PROVIDER_TYPE',
   'NIHREPORTER_CALL_DEADLINE_MS',
   'NIHREPORTER_CLAMP_LIMITS',
@@ -182,27 +183,39 @@ describe('readToolGates', () => {
   );
 });
 
-describe('applyCanvasDefault', () => {
+describe('applyCanvasDefaults', () => {
   it('chooses DuckDB when no provider is set', () => {
-    applyCanvasDefault();
+    applyCanvasDefaults();
     expect(process.env.CANVAS_PROVIDER_TYPE).toBe('duckdb');
   });
 
   it.each(NOTHING)('chooses DuckDB over %s', (_, value) => {
     setEnvironment({ CANVAS_PROVIDER_TYPE: value });
-    applyCanvasDefault();
+    applyCanvasDefaults();
     expect(process.env.CANVAS_PROVIDER_TYPE).toBe('duckdb');
   });
 
   it.each(['none', 'duckdb', 'sqlite'])('keeps a provider set to %s', (value) => {
     setEnvironment({ CANVAS_PROVIDER_TYPE: value });
-    applyCanvasDefault();
+    applyCanvasDefaults();
     expect(process.env.CANVAS_PROVIDER_TYPE).toBe(value);
+  });
+
+  it.each(NOTHING)('lowers the memory of a canvas to 256 MB over %s', (_, value) => {
+    setEnvironment({ CANVAS_DEFAULT_MEMORY_LIMIT_MB: value });
+    applyCanvasDefaults();
+    expect(process.env.CANVAS_DEFAULT_MEMORY_LIMIT_MB).toBe('256');
+  });
+
+  it('keeps the memory the operator chose', () => {
+    setEnvironment({ CANVAS_DEFAULT_MEMORY_LIMIT_MB: '2048' });
+    applyCanvasDefaults();
+    expect(process.env.CANVAS_DEFAULT_MEMORY_LIMIT_MB).toBe('2048');
   });
 
   it('leaves the canvas off for readToolGates() when it was turned off', () => {
     setEnvironment({ CANVAS_PROVIDER_TYPE: 'none' });
-    applyCanvasDefault();
+    applyCanvasDefaults();
     expect(readToolGates().canvasEnabled).toBe(false);
   });
 });

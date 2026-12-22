@@ -99,6 +99,12 @@ describe('size bound', () => {
     expect(held('a', 'b', 'c')).toEqual(['b', 'c']);
   });
 
+  it('counts the request an answer is kept under, which can be longer than the answer', () => {
+    const keys = ['a', 'b', 'c', 'd', 'e'].map((letter) => letter.repeat(15 * MEGABYTE));
+    for (const key of keys) cache.set(key, 'x');
+    expect(held(...keys)).toEqual(keys.slice(1));
+  });
+
   it('stops counting an answer that was replaced, expired, or cleared', () => {
     const answer = 'x'.repeat(30 * MEGABYTE);
     cache.set('replaced', answer);

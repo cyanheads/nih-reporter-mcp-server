@@ -25,6 +25,7 @@ const COLUMNS = {
     'core_project_num VARCHAR',
     'project_num VARCHAR',
     'subproject_id VARCHAR',
+    'title VARCHAR',
     'fiscal_year INTEGER',
     'agency_code VARCHAR',
     'administering_ic VARCHAR',

@@ -27,6 +27,9 @@ const { analyze: tool } = buildFundingTools();
 
 const FY2024 = { fiscal_years: [2024] };
 
+/** What the tool adds to filters that can't match a subproject alone. */
+const PARENTS_ONLY = { filter: 'include_subprojects', values: ['false'] };
+
 const offsets = () => nih.requests.map(({ body }) => body.offset);
 const criteria = () => nih.requests.map(({ body }) => body.criteria);
 
@@ -73,6 +76,7 @@ describe('what is asked of NIH', () => {
       'ProjectEndDate',
       'ProjectNum',
       'ProjectStartDate',
+      'ProjectTitle',
       'SubprojectId',
     ]);
   });
@@ -152,7 +156,7 @@ describe('a cohort that fits in one call', () => {
     expect(answer).toMatchObject({
       cohort: {
         complete: true,
-        filters: [{ filter: 'fiscal_years', values: ['2024'] }],
+        filters: [{ filter: 'fiscal_years', values: ['2024'] }, PARENTS_ONLY],
         matched_rows: 3,
         read_rows: 3,
       },
@@ -470,8 +474,8 @@ describe('cohorts beside each other', () => {
     expect(second.cohort).toMatchObject({ complete: true, matched_rows: 3 });
     expect(second.totals).toMatchObject({ award_years: 3, total_award_amount: 30 });
     expect(second.staged?.cohorts.map(({ filters, read_rows }) => [filters, read_rows])).toEqual([
-      [[{ filter: 'fiscal_years', values: ['2024'] }], 2],
-      [[{ filter: 'fiscal_years', values: ['2023'] }], 3],
+      [[{ filter: 'fiscal_years', values: ['2024'] }, PARENTS_ONLY], 2],
+      [[{ filter: 'fiscal_years', values: ['2023'] }, PARENTS_ONLY], 3],
     ]);
   });
 });

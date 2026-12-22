@@ -16,8 +16,9 @@ import { buildSearchProjectsTool } from '@/mcp-server/tools/definitions/search-p
 import type { AppliedFilter, UnmatchedValue } from '@/mcp-server/tools/project-filters.js';
 import type { CodeResolution } from '@/services/codes/code-resolver.js';
 import { settle } from './fake-clock.js';
+import type { ToolError } from './funding-tools.js';
 import { leavesOf, withValueAt } from './leaves.js';
-import { readBack } from './markdown.js';
+import { textOf } from './markdown.js';
 
 const GATES: ToolGates = { canvasEnabled: true, clampLimits: true, dataframeDropEnabled: false };
 
@@ -62,19 +63,9 @@ export type Answer<Tool extends LookupTool, Noted extends keyof Notes> = Pick<No
   z.output<Tool['output']> & { text: string };
 
 /** What a failed call returns, with the text beside it. */
-export interface Failure {
-  code: number;
-  data: Record<string, unknown> & { reason?: string; recovery?: { hint: string } };
-  message: string;
-  text: string;
-}
+export type Failure = ToolError & { text: string };
 
 type ContractResult = Awaited<ReturnType<typeof runToolContract>>;
-
-/** `content[]` as one string, with Markdown escapes taken out so that it can be compared with the values. */
-export function textOf({ content }: Pick<ContractResult, 'content'>): string {
-  return readBack(content.map((block) => (block.type === 'text' ? block.text : '')).join('\n'));
-}
 
 const grouped = new Intl.NumberFormat('en-US');
 
@@ -134,7 +125,7 @@ export function silentIn(tool: LookupTool, output: unknown): string[] {
 
 async function send(tool: LookupTool, input: object, context: MockContextOptions = {}) {
   const result = await settle(runToolContract(tool, input as never, { context }));
-  const { error, ...answer } = result.structuredContent as { error?: Omit<Failure, 'text'> };
+  const { error, ...answer } = result.structuredContent as { error?: ToolError };
   return { answer, error, result, text: textOf(result) };
 }
 

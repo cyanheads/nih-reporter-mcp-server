@@ -34,7 +34,7 @@ interface Entry {
   text: string;
 }
 
-/** Least-recently-used cache bounded by age, entry count, and total text size. */
+/** Least-recently-used cache bounded by age, entry count, and total size. A key counts too: it holds a caller's whole search. */
 export class ResponseCache {
   /** Oldest use first: a `Map` iterates in insertion order, and a hit is inserted again. */
   readonly #entries = new Map<string, Entry>();
@@ -54,7 +54,7 @@ export class ResponseCache {
     if (previous) this.#remove(key, previous);
     this.#insert(key, {
       expiresAt: Date.now() + TTL_MS,
-      sizeBytes: Buffer.byteLength(text),
+      sizeBytes: Buffer.byteLength(key) + Buffer.byteLength(text),
       text,
     });
     for (const [oldestKey, oldest] of this.#entries) {

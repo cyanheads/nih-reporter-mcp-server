@@ -36,7 +36,7 @@ const cases: Case[] = [
       advanced_text_search: {
         operator: 'and',
         search_field: 'projecttitle,abstracttext,terms',
-        search_text: 'tidal "marsh birds"',
+        search_text: 'tidal AND "marsh birds"',
       },
     },
     applied: {

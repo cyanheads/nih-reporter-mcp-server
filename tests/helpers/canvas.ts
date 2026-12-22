@@ -16,6 +16,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { getCanvas, setCanvas } from '@/services/canvas-accessor.js';
 import { type FundingStore, getFundingStore } from '@/services/funding/funding-store.js';
+import { CLOCK_START } from './fake-clock.js';
 
 type CanvasSettings = Partial<(typeof config)['canvas']>;
 
@@ -140,14 +141,12 @@ export function recordWrites(): string[] {
   return names;
 }
 
-/** The instant a test with a stopped clock starts at: in FY2027, so that no year in these tests is still open. */
-export const STOPPED_AT = Date.UTC(2026, 11, 21, 15);
-
 /**
- * Stops `Date` alone. Timers run on, and so does the engine, which reads neither. A canvas service keeps the
- * clock it was started under, so call {@link startCanvas} after this for canvases that expire by it.
+ * Stops `Date` alone, by default at {@link CLOCK_START}: in FY2027, so that no year in these tests is still
+ * open. Timers run on, and so does the engine, which reads neither. A canvas service keeps the clock it was
+ * started under, so call {@link startCanvas} after this for canvases that expire by it.
  */
-export function stopClock(at = STOPPED_AT): void {
+export function stopClock(at = CLOCK_START): void {
   vi.useFakeTimers({ now: at, toFake: ['Date'] });
 }
 

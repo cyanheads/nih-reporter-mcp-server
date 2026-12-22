@@ -19,6 +19,11 @@ export function award(overrides: Partial<UpstreamProject> = {}): AwardRow {
   return toAwardRow(upstreamRow({ agency_ic_fundings: null, ...overrides }));
 }
 
+/** {@link award} for each of `rows`. */
+export function awards(...rows: Partial<UpstreamProject>[]): AwardRow[] {
+  return rows.map((row) => award(row));
+}
+
 /**
  * What the source answers when `include_fields` is `fields`: those fields and nothing else, beside the row's
  * identity, which the service always asks for.

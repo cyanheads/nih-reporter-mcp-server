@@ -140,6 +140,11 @@ export const projectRowSchema = z
 
 export type ProjectRow = z.infer<typeof projectRowSchema>;
 
+/** Name of the contact investigator, or null when none is marked. */
+export function contactOf({ investigators }: Pick<ProjectRow, 'investigators'>): string | null {
+  return investigators?.find((person) => person.is_contact)?.name ?? null;
+}
+
 /** The project row with everything else RePORTER publishes on a single award-year. */
 export const projectRecordSchema = projectRowSchema
   .extend({

@@ -15,6 +15,7 @@ import {
 import { type CodeResolution, resolveCodes } from '@/services/codes/code-resolver.js';
 import { getReporterService } from '@/services/reporter/reporter-service.js';
 import { openCall } from './calls.js';
+import { rejectionOf, settle } from './fake-clock.js';
 
 const FiltersSchema = z.object(projectFilterShape);
 
@@ -30,6 +31,16 @@ export function filtersFrom(input: FilterInput = {}): ProjectFilters {
 export function refusedPaths(input: unknown): string[] {
   const { error } = FiltersSchema.safeParse(input);
   return error?.issues.map(({ path }) => path.join('.')) ?? [];
+}
+
+/** Resolves the codes of `input`, for a test with a fake clock. */
+export function resolve(input: FilterInput) {
+  return settle(resolveCodes(filtersFrom(input), openCall()));
+}
+
+/** The error {@link resolve} ends in. */
+export function refusal(input: FilterInput) {
+  return settle(rejectionOf(resolveCodes(filtersFrom(input), openCall())));
 }
 
 /** Checks the filters, resolves their codes, and sends one search. The request is the last one the fake NIH saw. */

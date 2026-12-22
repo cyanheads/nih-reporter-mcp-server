@@ -11,6 +11,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { AwardRow } from '@/services/funding/award-row.js';
 import { fundedRow } from '../../fixtures/funded-rows.js';
 import { award } from '../../helpers/award-rows.js';
+import { openCall } from '../../helpers/calls.js';
 import { fundingStore, recordWrites, useCanvas } from '../../helpers/canvas.js';
 import { rejectionOf } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
@@ -44,7 +45,7 @@ beforeAll(async () => {
     canvas,
     whole('a', 100_000),
     dollarRows(1, 100_000),
-    ctx,
+    openCall(),
   );
   // The last row that fits is in.
   expect(filled.rows.size).toBe(100_000);
@@ -108,7 +109,7 @@ describe.each(CLAMP_MODES)('canvas_full while $mode', ({ clampLimits }) => {
 describe('two cohorts over the same 100,000 rows', () => {
   beforeAll(async () => {
     // The last one that fits: 200,000 rows between them, and none that the canvas didn't have.
-    await fundingStore().merge(canvas, whole('b', 100_000), dollarRows(1, 100_000), ctx);
+    await fundingStore().merge(canvas, whole('b', 100_000), dollarRows(1, 100_000), openCall());
   });
 
   it('leave no room for another row in a third, which is refused with nothing written', async () => {
@@ -119,7 +120,7 @@ describe('two cohorts over the same 100,000 rows', () => {
 
     const writes = recordWrites();
     const error = await rejectionOf(
-      fundingStore().merge(canvas, whole('c', 1), dollarRows(1, 1), ctx),
+      fundingStore().merge(canvas, whole('c', 1), dollarRows(1, 1), openCall()),
     );
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
@@ -128,5 +129,26 @@ describe('two cohorts over the same 100,000 rows', () => {
     expect(error.message).toMatch(/200001 rows between them.*at most 200000/);
     expect(writes).toEqual([]);
     expect(await contents()).toEqual(held);
+  });
+});
+
+describe('a canvas with 100 cohorts', () => {
+  it('takes no other, though none of them has a row, and still takes one it has', async () => {
+    const store = fundingStore();
+    const crowded = await store.create(ctx);
+    const empty = (index: number) => ({
+      ...whole('c', 0),
+      cohort_id: index.toString(16).padStart(12, '0'),
+    });
+    for (let index = 0; index < 100; index++) {
+      await store.merge(crowded, empty(index), [], openCall());
+    }
+    const error = await rejectionOf(store.merge(crowded, empty(100), [], openCall()));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { limit: 100, reason: 'canvas_full' },
+    });
+    expect(error.message).toMatch(/already holds 100 cohorts/);
+    expect((await store.merge(crowded, empty(7), [], openCall())).cohorts.size).toBe(100);
   });
 });

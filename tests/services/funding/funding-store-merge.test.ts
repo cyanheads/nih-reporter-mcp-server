@@ -10,8 +10,7 @@ import type { AwardRow } from '@/services/funding/award-row.js';
 import type { CohortPosition, StagedData } from '@/services/funding/funding-store.js';
 import { FULL_SOURCE_ROW } from '../../fixtures/full-project.js';
 import { centerRow, fundedRow, paidBy, subprojectRow } from '../../fixtures/funded-rows.js';
-import type { SourceProject } from '../../fixtures/source-rows.js';
-import { award } from '../../helpers/award-rows.js';
+import { award, awards } from '../../helpers/award-rows.js';
 import { openCall } from '../../helpers/calls.js';
 import { fundingStore, recordWrites, useCanvas } from '../../helpers/canvas.js';
 import { rowsOf } from '../../helpers/funding-tools.js';
@@ -21,8 +20,6 @@ useCanvas();
 const ctx = createMockContext();
 const A = 'a'.repeat(12);
 const B = 'b'.repeat(12);
-
-const awards = (...rows: SourceProject[]): AwardRow[] => rows.map((row) => award(row));
 
 /** A canvas and the few things these tests do with it. */
 async function newCanvas() {
@@ -42,7 +39,7 @@ async function newCanvas() {
         canvas,
         { cohort_id, filters: [], matched_rows: matched, resumedFrom },
         rows,
-        ctx,
+        openCall(),
       ),
     load: () => store.load(canvas, openCall()),
     position: (cohort_id: string): Promise<CohortPosition | null> =>
@@ -149,7 +146,7 @@ describe('one cohort', () => {
       canvas,
       { cohort_id: A, filters, matched_rows: 1, resumedFrom: null },
       awards(fundedRow(1001, 100)),
-      ctx,
+      openCall(),
     );
     const [record] = await rowsOf(canvas.canvasId, 'SELECT * FROM cohorts');
     expect(record).toEqual({

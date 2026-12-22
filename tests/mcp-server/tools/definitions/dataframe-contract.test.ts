@@ -11,6 +11,7 @@ import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fundedRow } from '../../../fixtures/funded-rows.js';
 import { award } from '../../../helpers/award-rows.js';
+import { openCall } from '../../../helpers/calls.js';
 import {
   fundingStore,
   holdDeadlines,
@@ -175,7 +176,7 @@ describe.each(CLAMP_MODES)('$mode', ({ clampLimits }) => {
         canvas,
         { cohort_id: 'c'.repeat(12), filters: [], matched_rows: 1, resumedFrom: null },
         [award(fundedRow(1, 1))],
-        ctx,
+        openCall(),
       );
       await held.reached;
       const shared = staged;
@@ -217,7 +218,7 @@ describe.each(CLAMP_MODES)('$mode', ({ clampLimits }) => {
         ...SQL_ERRORS.map(({ reason }) => reason),
       ].toSorted(),
     );
-    expect(reasons(tools.describe)).toEqual(['canvas_not_found', 'query_timeout']);
+    expect(reasons(tools.describe)).toEqual(['canvas_busy', 'canvas_not_found', 'query_timeout']);
     expect(reasons(tools.drop)).toBeUndefined();
   });
 });
