@@ -55,8 +55,8 @@ export const MAX_COHORTS = 100;
 const MAX_IN_LINE = 10;
 
 /**
- * The most characters one query result may hold, some six times what 10,000 whole award-years do. Neither the row
- * limit nor the engine's memory bounds a single value, and writing out a few hundred megabytes ends the process.
+ * The most characters one query result may hold, some six times what 10,000 whole award-years do. It keeps one
+ * caller's result from crowding out everybody else's.
  */
 const MAX_RESULT_CHARACTERS = 50_000_000;
 

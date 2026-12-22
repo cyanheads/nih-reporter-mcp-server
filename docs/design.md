@@ -937,6 +937,6 @@ All 2026-12-22.
 | Drop removes the whole canvas | The tables depend on each other, and only this frees a slot |
 | 100,000 rows per canvas | It holds a full fiscal year of every agency. Without a bound, one caller could fill the process's memory |
 | Ten calls in line and 100 cohorts per canvas | A waiting merge holds up to 5,000 rows, and every answer lists every cohort with its filters. Both would otherwise grow without end |
-| A query result over 50 million characters is refused | 10,000 whole award-years come to about 8 million. Writing out a few hundred ends the process, and every caller's canvas with it. Neither the row limit nor the engine's memory bounds one value |
+| A query result over 50 million characters is refused | 10,000 whole award-years come to about 8 million. The limit keeps one caller's result from crowding out everybody else's |
 | A caller's mistakes are logged as `notice` | At `error` they would hide the faults an operator has to look at |
 | Patents and clinical studies left out | NIH's bulk files have them, but no stable, documented download path was found |
