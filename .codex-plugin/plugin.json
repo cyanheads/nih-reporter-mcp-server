@@ -1,0 +1,42 @@
+{
+  "name": "nih-reporter-mcp-server",
+  "version": "0.1.0",
+  "description": "Search NIH RePORTER grants, profile investigators, sum funding by institute and year, and link grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/nih-reporter-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/nih-reporter-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "nih",
+    "nih-reporter",
+    "grants",
+    "research-funding",
+    "biomedical-research",
+    "pubmed",
+    "funding-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "nih-reporter-mcp-server",
+    "shortDescription": "Search NIH RePORTER grants, investigators, and funding, linked to PubMed articles.",
+    "longDescription": "Read-only access to NIH RePORTER, the public record of biomedical research projects funded by NIH and several other HHS agencies. Search funded projects by topic, investigator, institution, institute, activity code, or fiscal year; read one grant with its abstract, investigators, and year-by-year funding history; and follow the link between grants and the PubMed articles they produced in either direction. Investigator portfolios keep people with the same name apart, and funding totals leave out subprojects so multi-project awards are counted once. No API key required.",
+    "developerName": "cyanheads",
+    "category": "research",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.com/cyanheads/nih-reporter-mcp-server#readme",
+    "defaultPrompt": []
+  }
+}

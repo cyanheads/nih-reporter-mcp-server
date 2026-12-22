@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nih-reporter-mcp-server",
+  "version": "0.1.0",
+  "description": "Search NIH RePORTER grants, profile investigators, sum funding by institute and year, and link grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/nih-reporter-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/nih-reporter-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "nih",
+    "nih-reporter",
+    "grants",
+    "research-funding",
+    "biomedical-research",
+    "pubmed",
+    "funding-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ]
+}
