@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/nih-reporter-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.cyanheads/nih-reporter-mcp-server",
   "description": "Search NIH RePORTER grants, profile investigators, sum funding by institute and year, and link grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
   "type": "module",

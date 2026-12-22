@@ -1,6 +1,6 @@
 # nih-reporter-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 17:51:59
+Generated on: 2026-12-22 18:40:24
 
 ```text
 nih-reporter-mcp-server/
@@ -24,6 +24,7 @@ nih-reporter-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -309,6 +310,7 @@ nih-reporter-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
