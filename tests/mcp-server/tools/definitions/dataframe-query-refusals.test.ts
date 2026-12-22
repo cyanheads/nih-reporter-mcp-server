@@ -4,7 +4,7 @@
  * @module tests/mcp-server/tools/definitions/dataframe-query-refusals.test
  */
 
-import { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
+import { CanvasInstance, type QueryResult } from '@cyanheads/mcp-ts-core/canvas';
 import { databaseError, JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -38,17 +38,18 @@ const refusalOf = (sql: string) => failureOf(tool, { canvas_id, sql });
 
 const ANY_SELECT = 'SELECT * FROM award_years';
 
-/** Makes the canvas answer {@link ANY_SELECT} with this error. What the store itself asks goes through. */
-function failSelect(error: Error): void {
+/** Makes the engine answer {@link ANY_SELECT} this way. What the store itself asks goes through. */
+function answerSelect(answer: () => Promise<QueryResult>): void {
   const { query } = CanvasInstance.prototype;
   vi.spyOn(CanvasInstance.prototype, 'query').mockImplementation(async function (
     this: CanvasInstance,
     ...args
   ) {
-    if (args[0] === ANY_SELECT) throw error;
-    return query.apply(this, args);
+    return args[0] === ANY_SELECT ? answer() : query.apply(this, args);
   });
 }
+
+const failSelect = (error: Error) => answerSelect(() => Promise.reject(error));
 
 describe('a statement that is no single SELECT over staged tables', () => {
   const NOT_ONE = /isn't one SELECT that can be parsed/;
@@ -263,12 +264,7 @@ describe('a query that needs more memory than the canvas has', () => {
 });
 
 describe('a result too large to send', () => {
-  // Several times as much ends the process while it is written out, and every caller's canvas with it.
-  it.each([
-    { name: 'one long text', sql: "SELECT repeat('x', 50000001) AS x" },
-    { name: 'one long list', sql: 'SELECT range(6000000) AS numbers' },
-    { name: 'many texts', sql: "SELECT repeat('x', 10000) || range AS x FROM range(6000)" },
-  ])('is refused with a way to make it smaller: $name', async ({ sql }) => {
+  const refuses = async (sql: string) => {
     const error = await failureOf(tool, { canvas_id, row_limit: 10_000, sql });
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
@@ -276,6 +272,21 @@ describe('a result too large to send', () => {
     });
     expect(error.message).toMatch(/50 million characters.*fewer columns or rows, or aggregate/);
     expect(error.text.length).toBeLessThan(1000);
+  };
+
+  it.each([
+    { name: 'one long text', sql: "SELECT repeat('x', 50000001) AS x" },
+    { name: 'many texts', sql: "SELECT repeat('x', 10000) || range AS x FROM range(6000)" },
+  ])('is refused with a way to make it smaller: $name', ({ sql }) => refuses(sql));
+
+  // The engine takes long to hand over lists of this length, so they are given in its place.
+  it.each([
+    { name: 'short texts, whose quotes and commas count', list: Array(12_500_001).fill('x') },
+    { name: 'numbers', list: Array(2_500_001).fill(1) },
+    { name: 'lists in lists', list: Array(2_501).fill(Array(1_000).fill(null)) },
+  ])('counts what is inside a list: $name', async ({ list }) => {
+    answerSelect(async () => ({ columns: ['list'], rowCount: 1, rows: [{ list }] }));
+    await refuses(ANY_SELECT);
   });
 
   it('is sent whole when it is just small enough', async () => {
