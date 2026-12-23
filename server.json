@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/nih-reporter-mcp-server",
-  "description": "Search NIH RePORTER grants, profile investigators, sum funding, and link grants to PubMed articles.",
+  "description": "Search NIH RePORTER grants, profile investigators, total funding, trace grants to PubMed articles.",
   "repository": {
     "url": "https://github.com/cyanheads/nih-reporter-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://nih-reporter.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",
@@ -17,7 +23,7 @@
       "environmentVariables": [
         {
           "name": "NIHREPORTER_REQUEST_INTERVAL_MS",
-          "description": "Milliseconds between requests to NIH, 1000 to 60000. NIH asks for at most one request a second.",
+          "description": "Minimum milliseconds between request starts to NIH, 1000 to 60000. NIH asks for at most one request a second.",
           "format": "number",
           "isRequired": false,
           "default": "1100"
@@ -111,7 +117,7 @@
         },
         {
           "name": "NIHREPORTER_REQUEST_INTERVAL_MS",
-          "description": "Milliseconds between requests to NIH, 1000 to 60000. NIH asks for at most one request a second.",
+          "description": "Minimum milliseconds between request starts to NIH, 1000 to 60000. NIH asks for at most one request a second.",
           "format": "number",
           "isRequired": false,
           "default": "1100"
