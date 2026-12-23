@@ -1,12 +1,14 @@
 /**
  * @fileoverview The link tool: the PubMed ids RePORTER links to each grant, or the grants it links to each
- * article. The source records only that a link exists, so what a missing one doesn't prove is said here.
+ * article. The source records only that a link exists, so what a missing one doesn't prove is said here. A
+ * long list is read over several calls, each of which returns what it left in `deferred`.
  * @module mcp-server/tools/definitions/get-publication-links
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '@/config/server-config.js';
+import { findGrants } from '@/services/codes/find-grants.js';
 import { includeFields, toAwardRow } from '@/services/funding/award-row.js';
 import { type CallBudget, createCallBudget } from '@/services/reporter/call-budget.js';
 import { readAllLinks } from '@/services/reporter/read-all-links.js';
@@ -19,7 +21,7 @@ import {
 import { countInput } from '../count-input.js';
 import { awardRowSchema } from '../funding-output.js';
 import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
-import { inline, integer, NOT_REPORTED, yesNo } from '../markdown-text.js';
+import { allOf, inline, integer, NOT_REPORTED, yesNo } from '../markdown-text.js';
 import { optionalList } from '../optional-input.js';
 import { type ProjectId, parseProjectId } from '../project-id.js';
 import { contactOf, type ProjectRow, projectRowSchema, toProjectRow } from '../project-record.js';
@@ -30,9 +32,20 @@ const NAME = 'nihreporter_get_publication_links';
 /** Each project is a paced request of its own, so more than this would hold up everyone in the shared queue. */
 const MAX_PROJECTS_READ = 10;
 
+/** Their links and grants take two requests, and more when there are over {@link MAX_PAGE_ROWS} of either. */
+const MAX_ARTICLES_READ = 100;
+
+/** One request traces every appl_id of the list, which tells the distinct projects apart. */
+const MAX_PROJECTS_SENT = MAX_PAGE_ROWS;
+
+/** The references of a long review, in ten calls. */
+const MAX_PMIDS_SENT = 1000;
+
+const DEFAULT_LIMIT = 100;
+
 /** An id alone, after "PMID:", or in the address of its PubMed page. No PMID has more than eight digits today. */
 const PMID =
-  /^(?:PMID\s*:?\s*)?(\d{1,9})$|^(?:https?:\/\/)?pubmed\.ncbi\.nlm\.nih\.gov\/(\d{1,9})(?:[/?#].*)?$/i;
+  /^(?:PMID\s*(?::\s*)?)?(\d{1,9})$|^(?:https?:\/\/)?pubmed\.ncbi\.nlm\.nih\.gov\/(\d{1,9})(?:[/?#].*)?$/i;
 
 const GRANT_FIELDS = includeFields([
   'agency_ic_admin',
@@ -43,7 +56,7 @@ const GRANT_FIELDS = includeFields([
 
 const limitInput = countInput({
   name: 'limit',
-  default: 100,
+  default: DEFAULT_LIMIT,
   cap: 500,
   description:
     'PubMed ids to list for each project, newest first. Use 1 to read only total_links. No effect with pmids.',
@@ -56,7 +69,7 @@ const projectLinksSchema = z
       .string()
       .nullable()
       .describe(
-        'Core project number the links are filed under, which covers every year of the grant. Null for a contract and for an appl_id with no record.',
+        'Core project number the links are filed under, which covers every year of the grant. Null for a contract, for an appl_id with no record, and for a number without an activity code that no grant or several have.',
       ),
     total_links: z
       .number()
@@ -138,10 +151,42 @@ interface Reading<T> {
 interface NamedProject {
   /** Null when there is no core number to look links up by. */
   core: string | null;
+  /** What was made of the number, or why it leads to no links. Null when there is nothing to say. */
+  guidance: string | null;
   input: string;
-  isOnRecord: boolean;
   /** What tells it apart from the others: its own number, or the appl_id when that led to none. */
   key: string;
+  /** Institute code and serial number of a grant given without its activity code, until it is looked up. */
+  short?: string;
+}
+
+/** What one call reads of a list, and what it leaves for the next one. */
+interface Share<T> {
+  /** The entries left, as given. */
+  deferred: string[];
+  toRead: T[];
+}
+
+/** Cuts a list after its first `most` entries. Give it distinct ones, so that a repeat takes no place. */
+function firstOf<T extends { input: string }>(distinct: Iterable<T>, most: number): Share<T> {
+  const inOrder = [...distinct];
+  return {
+    toRead: inOrder.slice(0, most),
+    deferred: inOrder.slice(most).map(({ input }) => input),
+  };
+}
+
+/** How far a call got and how to go on. No text when nothing was left. */
+function deferralNotice(
+  { deferred, toRead }: Share<unknown>,
+  { sendAs, what }: { sendAs: string; what: string },
+): string[] {
+  if (deferred.length === 0) return [];
+  const read = integer.format(toRead.length);
+  const distinct = integer.format(toRead.length + deferred.length);
+  return [
+    `This call covers the first ${read} of ${distinct} distinct ${what} and leaves ${integer.format(deferred.length)} in deferred. Send deferred back as ${sendAs} until it comes back empty.`,
+  ];
 }
 
 function readPmid(input: string): number | null {
@@ -176,19 +221,50 @@ function nameProject(
   const number = id.kind === 'appl_id' ? numbersByApplId.get(id.applId) : undefined;
   // Read like one that was typed, since the source writes some contract numbers with a space inside.
   const read = number === undefined ? id : parseProjectId(number);
+  const unfiled = (key: string) =>
+    `RePORTER files article links by core project number, which only a grant has to itself, so none are listed for ${key}.`;
   switch (read?.kind) {
     case 'grant':
-      return { core: read.core, input, isOnRecord: true, key: read.core };
-    case 'other':
-      return { core: null, input, isOnRecord: true, key: read.projectNum };
-    default:
+      return { core: read.core, input, key: read.core, guidance: read.note ?? null };
+    case 'short':
       return {
         core: null,
         input,
-        isOnRecord: number !== undefined,
-        key: number ?? String(read?.applId),
+        key: read.number,
+        guidance: read.note ?? null,
+        short: read.number,
       };
+    case 'other':
+      return { core: null, input, key: read.projectNum, guidance: unfiled(read.projectNum) };
+    default: {
+      const key = number ?? String(read?.applId);
+      return {
+        core: null,
+        input,
+        key,
+        guidance:
+          number === undefined
+            ? `RePORTER holds no record for appl_id ${key}. Check the number, or find the project with nihreporter_search_projects.`
+            : unfiled(key),
+      };
+    }
   }
+}
+
+/** Settles which grant a short number stands for. None is picked among several. */
+function withGrant(
+  project: NamedProject,
+  grantsByNumber: ReadonlyMap<string, readonly string[]>,
+): NamedProject {
+  const { guidance, short, ...named } = project;
+  if (short === undefined) return project;
+  const [core, ...others] = grantsByNumber.get(short) ?? [];
+  if (core !== undefined && others.length === 0) return { ...named, core, guidance, key: core };
+  const outcome =
+    core === undefined
+      ? `RePORTER holds no grant under ${short}. Check the number, or find the project with nihreporter_search_projects.`
+      : `${others.length + 1} grants have the number ${short}: ${allOf.format([core, ...others])}. RePORTER files article links by grant, so send the one you mean, or all of them.`;
+  return { ...named, guidance: [guidance, outcome].filter(Boolean).join(' ') };
 }
 
 /** What a caller could misread about one grant's page of links. */
@@ -207,7 +283,7 @@ function linkGuidance(core: string, offset: number, total: number): string | nul
 }
 
 async function readProjectLinks(
-  { core, input, isOnRecord, key }: NamedProject,
+  { core, guidance, input }: NamedProject,
   { limit, offset }: { limit: number; offset: number },
   call: CallBudget,
 ): Promise<ProjectLinks> {
@@ -219,9 +295,7 @@ async function readProjectLinks(
       reachable_links: null,
       pmids: [],
       next_offset: null,
-      guidance: isOnRecord
-        ? `RePORTER files article links by core project number, which only a grant has to itself, so none are listed for ${key}.`
-        : `RePORTER holds no record for appl_id ${key}. Check the number, or find the project with nihreporter_search_projects.`,
+      guidance,
     };
   }
   const { links, total } = await getReporterService().searchPublications(
@@ -237,8 +311,17 @@ async function readProjectLinks(
     reachable_links: reachable,
     pmids: links.map(({ pmid }) => pmid),
     next_offset: links.length > 0 && end < reachable ? end : null,
-    guidance: linkGuidance(core, offset, total),
+    guidance: [guidance, linkGuidance(core, offset, total)].filter(Boolean).join(' ') || null,
   };
+}
+
+/** The page settings that the next call has to repeat, as in " with limit 20 and offset 100". Defaults go unsaid. */
+function settingsToKeep({ limit, offset }: { limit: number; offset: number }): string {
+  const settings = [
+    ...(limit === DEFAULT_LIMIT ? [] : [`limit ${limit}`]),
+    ...(offset === 0 ? [] : [`offset ${offset}`]),
+  ];
+  return settings.length > 0 ? ` with ${allOf.format(settings)}` : '';
 }
 
 /** Reads the articles of each distinct project in turn, up to {@link MAX_PROJECTS_READ} of them. */
@@ -246,29 +329,44 @@ async function followProjects(
   ids: readonly Reading<ProjectId>[],
   page: { limit: number; offset: number },
   call: CallBudget,
-): Promise<{ deferred: string[]; notice: string | null; projects: ProjectLinks[] }> {
+): Promise<{ deferred: string[]; notices: string[]; projects: ProjectLinks[] }> {
   const numbersByApplId = await readProjectNumbers(ids, call);
-  const distinct = new Map<string, NamedProject>();
-  const respelled: string[] = [];
-  for (const id of ids) {
-    const project = nameProject(id, numbersByApplId);
-    const first = distinct.get(project.key);
-    if (!first) distinct.set(project.key, project);
-    else if (first.input !== project.input) {
-      respelled.push(`"${project.input}" is the same project as "${first.input}"`);
+  const respelled = new Set<string>();
+  /** Keeps the first spelling of each project and notes the others. */
+  const distinctOf = (named: Iterable<NamedProject>): NamedProject[] => {
+    const distinct = new Map<string, NamedProject>();
+    for (const project of named) {
+      const first = distinct.get(project.key);
+      if (!first) distinct.set(project.key, project);
+      else if (first.input !== project.input) {
+        respelled.add(`"${project.input}" is the same project as "${first.input}"`);
+      }
     }
-  }
+    return [...distinct.values()];
+  };
 
-  const inOrder = [...distinct.values()];
+  const share = firstOf(
+    distinctOf(ids.map((id) => nameProject(id, numbersByApplId))),
+    MAX_PROJECTS_READ,
+  );
+  const grantsByNumber = await findGrants(
+    share.toRead.flatMap(({ short }) => short ?? []),
+    call,
+  );
   const projects: ProjectLinks[] = [];
-  for (const project of inOrder.slice(0, MAX_PROJECTS_READ)) {
+  // A short number can turn out to be a grant that is also listed in full.
+  for (const project of distinctOf(share.toRead.map((one) => withGrant(one, grantsByNumber)))) {
     projects.push(await readProjectLinks(project, page, call));
   }
-  return {
-    projects,
-    deferred: inOrder.slice(MAX_PROJECTS_READ).map(({ input }) => input),
-    notice: respelled.length > 0 ? `Listed once, as first written: ${respelled.join(', ')}.` : null,
-  };
+
+  const notices = deferralNotice(share, {
+    what: 'projects',
+    sendAs: `projects${settingsToKeep(page)}`,
+  });
+  if (respelled.size > 0) {
+    notices.push(`Listed once, as first written: ${[...respelled].join(', ')}.`);
+  }
+  return { projects, deferred: share.deferred, notices };
 }
 
 /** The latest application of each linked grant, by appl_id. */
@@ -308,16 +406,25 @@ function toLinkedGrant(
   };
 }
 
-/** Finds the grants of each article. */
+/** Finds the grants of each distinct article, up to {@link MAX_ARTICLES_READ} of them. */
 async function followArticles(
-  pmids: readonly number[],
+  ids: readonly Reading<number>[],
   call: CallBudget,
-): Promise<{ articles: Article[]; complete: boolean; notice: string | null; unlinked: number[] }> {
-  const { complete, links, total } = await readAllLinks(
-    { pmids: [...pmids] },
-    PUBLICATION_WINDOW,
-    call,
-  );
+): Promise<{
+  articles: Article[];
+  complete: boolean;
+  deferred: string[];
+  notices: string[];
+  unlinked: number[];
+}> {
+  const distinct = new Map<number, Reading<number>>();
+  for (const id of ids) {
+    if (!distinct.has(id.value)) distinct.set(id.value, id);
+  }
+  const share = firstOf(distinct.values(), MAX_ARTICLES_READ);
+  const pmids = share.toRead.map(({ value }) => value);
+
+  const { complete, links, total } = await readAllLinks({ pmids }, PUBLICATION_WINDOW, call);
   const awards = await readLatestAwards(links, call);
   const linksByPmid = Map.groupBy(links, ({ pmid }) => pmid);
   const articles = pmids.map((pmid) => {
@@ -329,25 +436,28 @@ async function followArticles(
   });
   const unlinked = articles.filter(({ linked }) => linked === false).map(({ pmid }) => pmid);
 
-  const notices: string[] = [];
+  const notices = deferralNotice(share, { what: 'articles', sendAs: 'pmids' });
+  // Beside deferred ones, "these articles" could be all that were sent.
+  const [these, advice] =
+    share.deferred.length > 0
+      ? [
+          `the ${pmids.length} articles looked up`,
+          `Send those ${pmids.length} again in smaller groups.`,
+        ]
+      : ['these articles', 'Send fewer PMIDs in a call.'];
   if (unlinked.length > 0) {
     notices.push(
       unlinked.length === 1
         ? `RePORTER links no grant to PMID ${unlinked[0]}. That isn't evidence that NIH didn't fund it.`
-        : `RePORTER links no grant to ${unlinked.length} of these articles. That isn't evidence that NIH didn't fund them.`,
+        : `RePORTER links no grant to ${unlinked.length} of ${these}. That isn't evidence that NIH didn't fund them.`,
     );
   }
   if (!complete) {
     notices.push(
-      `RePORTER counts ${integer.format(total)} links for these articles and ${integer.format(links.length)} could be read, so grants may be missing here. Send fewer PMIDs in a call.`,
+      `RePORTER counts ${integer.format(total)} links for ${these} and ${integer.format(links.length)} could be read, so grants may be missing here. ${advice}`,
     );
   }
-  return {
-    articles,
-    complete,
-    notice: notices.length > 0 ? notices.join(' ') : null,
-    unlinked,
-  };
+  return { articles, complete, deferred: share.deferred, notices, unlinked };
 }
 
 function renderProjectLinks(project: ProjectLinks): string[] {
@@ -381,19 +491,19 @@ function renderArticle({ grants, linked, pmid }: Article): string[] {
 export function buildGetPublicationLinksTool(gates: ToolGates) {
   return tool(NAME, {
     description:
-      "Follow the links between NIH grants and PubMed articles. Give projects to list each grant's PMIDs, or pmids to list each article's grants with their title, contact investigator, organization, and institute. Articles are identified by PMID alone, with no titles or authors.",
+      "Follow the links between NIH grants and PubMed articles. Give projects to list each grant's PMIDs, or pmids to list each article's grants with their title, contact investigator, organization, and institute. A long list takes several calls: send deferred back until it is empty. Articles are identified by PMID alone, with no titles or authors.",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
     input: z.object({
       projects: optionalList(z.string(), {
-        max: 50,
+        max: MAX_PROJECTS_SENT,
         description: `Grants to list articles for. The first ${MAX_PROJECTS_READ} distinct ones are read and the rest come back in deferred. Send either this or pmids.`,
         itemDescription:
-          'A core project number (R01CA240638), an award number (5R01CA240638-03), which stands for its whole grant, or an appl_id (10380906).',
+          'A core project number (R01CA240638), an award number (5R01CA240638-03), which stands for its whole grant, or an appl_id (10380906). CA240638, without the activity code, works when only one grant has it.',
       }),
       pmids: optionalList(z.string(), {
-        max: 100,
-        description: 'Articles to list grants for. Send either this or projects.',
+        max: MAX_PMIDS_SENT,
+        description: `Articles to list grants for. The first ${MAX_ARTICLES_READ} distinct ones are looked up and the rest come back in deferred. Send either this or projects.`,
         itemDescription: 'A PubMed id, such as 23287718, or the address of its PubMed page.',
       }),
       limit: limitInput.schema(gates),
@@ -403,7 +513,7 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
         .min(0)
         .default(0)
         .describe(
-          `Links to skip in every project listed, below ${PUBLICATION_WINDOW}. To continue one project, send it alone with its next_offset from here or from nihreporter_get_project. No effect with pmids.`,
+          `Links to skip in every project read, below ${PUBLICATION_WINDOW}. To continue one project, send it alone with its next_offset from here or from nihreporter_get_project. No effect with pmids.`,
         ),
     }),
 
@@ -414,18 +524,20 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
       articles: z
         .array(articleSchema)
         .describe(
-          'Each distinct article asked about, in the order given. Empty when projects were sent.',
+          'Each distinct article looked up, in the order given. Empty when projects were sent.',
         ),
       unlinked_pmids: z
         .array(z.number().int().describe('One PubMed id.'))
-        .describe('The articles RePORTER links no grant to.'),
+        .describe('The articles looked up that RePORTER links no grant to.'),
       deferred: z
-        .array(z.string().describe('One project, as given.'))
-        .describe('Projects this call did not read. Send them in another call.'),
+        .array(z.string().describe('One project or article, as given.'))
+        .describe(
+          `Distinct projects past the first ${MAX_PROJECTS_READ}, or articles past the first ${MAX_ARTICLES_READ}, which this call did not look up. Send them back in the same input until none are left, projects with the same limit and offset.`,
+        ),
       truncated: z
         .boolean()
         .describe(
-          'True when a project has a next_offset, when projects were deferred, or when not every link of the articles could be read.',
+          'True when deferred is not empty, when a project has a next_offset, or when not every link of the articles looked up could be read.',
         ),
     }),
 
@@ -454,9 +566,9 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'A project cannot be read, or a PMID is not a number, as with a PMCID.',
+        when: 'A project cannot be read, as with two numbers in one entry, or a PMID is not a number, as with a PMCID.',
         recovery:
-          'Send numeric PMIDs, or project numbers like R01CA240638. Find projects with nihreporter_search_projects.',
+          'Send numeric PMIDs, or project numbers like R01CA240638, one to an entry. Find projects with nihreporter_search_projects.',
       },
       {
         reason: 'offset_beyond_window',
@@ -471,7 +583,7 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
     async handler({ limit: requested, offset, pmids, projects }, ctx) {
       const call = createCallBudget(ctx);
       const { clamped, value: limit } = limitInput.apply(requested, ctx, NAME);
-      ctx.enrich({ clamped: clamped ? [clamped] : [] });
+      ctx.enrich({ clamped });
 
       /** Reads every input, or fails naming each one that can't be read. */
       const readEach = <T>(
@@ -479,15 +591,18 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
         read: (input: string) => T | null,
         what: string,
       ): Reading<T>[] => {
-        const unread: string[] = [];
+        const unread = new Set<string>();
         const readings = inputs.flatMap((input) => {
           const value = read(input);
           if (value !== null) return { input, value };
-          unread.push(`"${input}"`);
+          unread.add(`"${input}"`);
           return [];
         });
-        if (unread.length === 0) return readings;
-        throw ctx.fail('invalid_identifier', `Can't be read as ${what}: ${unread.join(', ')}.`);
+        if (unread.size === 0) return readings;
+        throw ctx.fail(
+          'invalid_identifier',
+          `Can't be read as ${what}: ${[...unread].join(', ')}.`,
+        );
       };
 
       if (projects && !pmids) {
@@ -499,7 +614,7 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
           );
         }
         const found = await followProjects(ids, { limit, offset }, call);
-        if (found.notice) ctx.enrich.notice(found.notice);
+        if (found.notices.length > 0) ctx.enrich.notice(found.notices.join(' '));
         return {
           projects: found.projects,
           articles: [],
@@ -512,15 +627,14 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
       }
 
       if (pmids && !projects) {
-        const wanted = readEach(pmids, readPmid, 'a PubMed id').map(({ value }) => value);
-        const found = await followArticles([...new Set(wanted)], call);
-        if (found.notice) ctx.enrich.notice(found.notice);
+        const found = await followArticles(readEach(pmids, readPmid, 'a PubMed id'), call);
+        if (found.notices.length > 0) ctx.enrich.notice(found.notices.join(' '));
         return {
           projects: [],
           articles: found.articles,
           unlinked_pmids: found.unlinked,
-          deferred: [],
-          truncated: !found.complete,
+          deferred: found.deferred,
+          truncated: found.deferred.length > 0 || !found.complete,
         };
       }
 
@@ -537,8 +651,8 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
           '## Grant and article links',
           '',
           `- **Projects read:** ${projects.length === 0 ? 'none' : projects.length}`,
-          `- **Projects deferred:** ${deferred.length === 0 ? 'none' : deferred.map(inline).join(', ')}`,
           `- **Articles looked up:** ${articles.length === 0 ? 'none' : articles.length}`,
+          `- **Deferred:** ${deferred.length === 0 ? 'none' : deferred.map(inline).join(', ')}`,
           `- **Unlinked PMIDs:** ${unlinked_pmids.length === 0 ? 'none' : unlinked_pmids.join(', ')}`,
           `- **Truncated:** ${yesNo(truncated)}`,
           '',

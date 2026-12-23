@@ -197,6 +197,367 @@ describe('a name resolves', () => {
   });
 });
 
+describe('a name as papers and CVs write it', () => {
+  const quillon = person('Quillon', 'Marrowby', 801, { middle: 'T.' });
+  const others = [
+    person('Quillon', 'Marrowby', 802, { middle: 'Reese' }),
+    person('Isaura', 'Marrowby', 803, { middle: 'T.' }),
+    person('Quill', 'Marrowbyson', 804),
+  ];
+  const awards = [quillon, ...others].map((someone, index) =>
+    naming(10_900_001 + index, [someone]),
+  );
+  /** The requests that looked for a name. A portfolio that follows asks by profile id. */
+  const nameSearches = () => askedOf(nih).filter(({ criteria }) => 'pi_names' in criteria);
+
+  it.each([
+    'Marrowby QT',
+    'QT Marrowby',
+    'Marrowby, QT',
+    'Marrowby Q.T.',
+    'Q. T. Marrowby',
+    'MARROWBY QT',
+    'marrowby, qt',
+    'Marrowby QT Jr',
+    'Dr. Marrowby QT, MD',
+  ])('finds one person by the initials in "%s", in one name search', async (pi_name) => {
+    serve(nih, { projects: awards });
+    const answer = await getPortfolio({ pi_name });
+    expect(answer).toMatchObject({
+      status: 'resolved',
+      resolved_from_name: true,
+      investigator: { profile_id: 801 },
+      candidates: [{ profile_id: 801, name_match: 'partial' }],
+    });
+    expect(answer.guidance).toContain('was read as');
+    expect(answer.guidance).toContain('This is the only one whose name fits it in part');
+    expect(nameSearches()).toHaveLength(1);
+  });
+
+  it.each([
+    { pi_name: 'Dr. Quillon T. Marrowby', said: '"Dr." was left out' },
+    { pi_name: 'Quillon T. Marrowby, PhD', said: '"PhD" was left out' },
+    { pi_name: 'QUILLON T. MARROWBY, M.D., PH.D.', said: '"M.D." and "PH.D." were left out' },
+    { pi_name: 'Marrowby, Quillon T., MD/PhD', said: '"MD/PhD" was left out' },
+  ])('finds the person behind "$pi_name" exactly', async ({ pi_name, said }) => {
+    serve(nih, { projects: awards });
+    const answer = await getPortfolio({ pi_name });
+    expect(answer).toMatchObject({
+      status: 'resolved',
+      investigator: { profile_id: 801 },
+      candidates: [{ profile_id: 801, name_match: 'exact' }],
+    });
+    expect(answer.guidance).toContain(said);
+    expect(nameSearches()).toHaveLength(1);
+  });
+
+  it.each(['Marrowby, Isaura Thaddea', 'Isaura Thaddea Marrowby'])(
+    'finds a first and a middle name written out in "%s", in one name search',
+    async (pi_name) => {
+      serve(nih, {
+        projects: [
+          ...awards,
+          naming(10_900_041, [person('Isaura', 'Marrowby', 831, { middle: 'Thaddea' })]),
+        ],
+      });
+      const answer = await getPortfolio({ pi_name });
+      expect(answer).toMatchObject({
+        status: 'resolved',
+        investigator: { profile_id: 831 },
+        candidates: [{ profile_id: 831, name_match: 'exact' }],
+      });
+      expect(nameSearches()).toHaveLength(1);
+    },
+  );
+
+  it('says what was left out when several people are found, and when nobody is', async () => {
+    serve(nih, { projects: awards });
+    const several = await getPortfolio({ pi_name: 'Dr. Marrowby' });
+    expect(several).toMatchObject({ status: 'ambiguous', candidate_count: 4 });
+    expect(several.guidance).toMatch(
+      /^"Dr\." was left out, so the name searched was "Marrowby"\. 4 investigators match this name, 3 of them exactly\./,
+    );
+    const nobody = await getPortfolio({ pi_name: 'Nobody, Ann, PhD' });
+    expect(nobody).toMatchObject({ status: 'not_found', candidate_count: 0 });
+    expect(nobody.guidance).toBe(
+      `"PhD" was left out, so the name searched was "Nobody, Ann". ${NOT_FOUND}`,
+    );
+  });
+
+  it('finds people of the same initials and nobody else', async () => {
+    const twins = [
+      naming(10_900_011, [person('Quade', 'Marrowby', 811)]),
+      naming(10_900_012, [person('Quentin', 'Marrowby', 812, { middle: 'Thaddeus' })]),
+    ];
+    serve(nih, { projects: [...awards, ...twins] });
+    const answer = await getPortfolio({ pi_name: 'Marrowby QT' });
+    expect(answer.status).toBe('ambiguous');
+    expect(answer.candidates.map((item) => [item.profile_id, item.name_match]).toSorted()).toEqual([
+      [801, 'partial'],
+      [811, 'partial'],
+      [812, 'partial'],
+    ]);
+    expect(answer.guidance).toContain('3 investigators match this name, none of them exactly.');
+  });
+
+  describe('settles on the one person who has both initials on file', () => {
+    /** Funded later than `quillon`, so that they would be listed first. */
+    const withoutMiddle = [
+      naming(10_900_021, [person('Quade', 'Marrowby', 811)], { fiscal_year: 2025 }),
+      naming(10_900_022, [person('Quillan', 'Marrowby', 813)], { fiscal_year: 2024 }),
+    ];
+
+    it.each(['Marrowby QT', 'Marrowby, Q. T.', 'Q. T. Marrowby'])(
+      'when the others who fit "%s" have no middle name there, and lists them',
+      async (pi_name) => {
+        serve(nih, { projects: [...awards, ...withoutMiddle] });
+        const answer = await getPortfolio({ pi_name });
+        expect(answer).toMatchObject({
+          status: 'resolved',
+          resolved_from_name: true,
+          investigator: { profile_id: 801 },
+          candidate_count: 3,
+        });
+        expect(answer.candidates.map((item) => [item.profile_id, item.name_match])).toEqual([
+          [801, 'partial'],
+          [811, 'partial'],
+          [813, 'partial'],
+        ]);
+        expect(answer.guidance).toContain(
+          'This is the only one with both initials on file, so check that it is the person meant. candidates also lists 2 with no middle name on file, who can be meant too.',
+        );
+        expect(answer.guidance).not.toContain('whose name');
+      },
+    );
+
+    it('and keeps that person in a list cut to one', async () => {
+      serve(nih, { projects: [...awards, ...withoutMiddle] });
+      const answer = await getPortfolio({ pi_name: 'Marrowby QT', candidate_limit: 1 });
+      expect(answer.candidates).toMatchObject([{ profile_id: 801 }]);
+      expect(answer.guidance).toContain(
+        '2 others have no middle name on file and can be meant too, and candidates lists 0 of them. Raise candidate_limit to see the rest.',
+      );
+    });
+
+    it('when a middle name is on only some of their awards', async () => {
+      serve(nih, {
+        projects: [
+          ...awards,
+          naming(10_900_023, [person('Quillon', 'Marrowby', 801)], { fiscal_year: 2025 }),
+          ...withoutMiddle.slice(0, 1),
+        ],
+      });
+      const answer = await getPortfolio({ pi_name: 'Marrowby QT' });
+      expect(answer).toMatchObject({ status: 'resolved', investigator: { profile_id: 801 } });
+    });
+
+    it.each([
+      {
+        why: 'nobody has both',
+        pi_name: 'Marrowby QT',
+        people: [person('Quade', 'Marrowby', 811), person('Quillan', 'Marrowby', 813)],
+      },
+      {
+        why: 'someone else has the letters in their name',
+        pi_name: 'TOLLIVER, JO',
+        people: [
+          person('John', 'Tolliver', 821),
+          person('James', 'Tolliver', 823, { middle: 'Owen' }),
+        ],
+      },
+      {
+        why: 'the only sure match has the letters as a name',
+        pi_name: 'Tolliver JA',
+        people: [person('Ja Young', 'Tolliver', 825), person('Jane', 'Tolliver', 826)],
+      },
+    ])('but not when $why', async ({ people, pi_name }) => {
+      serve(nih, {
+        projects: people.map((someone, index) => naming(10_900_031 + index, [someone])),
+      });
+      const answer = await getPortfolio({ pi_name });
+      expect(answer).toMatchObject({ status: 'ambiguous', candidate_count: 2, ...NOBODY });
+    });
+  });
+
+  describe('settles on the one person who has the typed suffix on file', () => {
+    const held = (...people: ReturnType<typeof person>[]) =>
+      serve(nih, {
+        projects: people.map((someone, index) => naming(10_900_041 + index, [someone])),
+      });
+
+    it.each(['Tolliver III, J.', 'Tolliver, J., 3rd'])(
+      'when the others who fit "%s" have none or another, and lists them',
+      async (pi_name) => {
+        held(
+          person('John', 'Tolliver III', 831),
+          person('Jane', 'Tolliver', 832),
+          person('James', 'TOLLIVER, JR', 833),
+        );
+        const answer = await getPortfolio({ pi_name });
+        expect(answer).toMatchObject({
+          status: 'resolved',
+          resolved_from_name: true,
+          investigator: { profile_id: 831 },
+          candidate_count: 3,
+        });
+        expect(answer.candidates[0]).toMatchObject({ profile_id: 831, name_match: 'partial' });
+        const typed = pi_name.includes('III') ? 'III' : '3rd';
+        expect(answer.guidance).toContain(
+          `This is the only one with "${typed}" on file, so check that it is the person meant. candidates also lists 2 with no "${typed}" on file, who can be meant too.`,
+        );
+      },
+    );
+
+    it('and keeps that person in a list cut to one', async () => {
+      held(person('John', 'Tolliver III', 831), person('Jane', 'Tolliver', 832));
+      const answer = await getPortfolio({ pi_name: 'Tolliver III, J.', candidate_limit: 1 });
+      expect(answer.candidates).toMatchObject([{ profile_id: 831 }]);
+      expect(answer.guidance).toContain(
+        '1 other has no "III" on file and can be meant too, and candidates lists 0 of them.',
+      );
+    });
+
+    it('when a father and a son have the same initials', async () => {
+      held(
+        person('John', 'Tolliver Jr.', 834, { middle: 'Abel' }),
+        person('John', 'Tolliver III', 835, { middle: 'Abel' }),
+      );
+      const answer = await getPortfolio({ pi_name: 'Tolliver JA III' });
+      expect(answer).toMatchObject({ status: 'resolved', investigator: { profile_id: 835 } });
+    });
+
+    it('and, among several with that suffix, on the one with both initials', async () => {
+      held(
+        person('Jane', 'Tolliver', 832),
+        person('James', 'Tolliver Jr.', 833),
+        person('John', 'Tolliver Jr.', 834, { middle: 'Abel' }),
+      );
+      const answer = await getPortfolio({ pi_name: 'Tolliver JA Jr.' });
+      expect(answer).toMatchObject({ status: 'resolved', investigator: { profile_id: 834 } });
+      expect(answer.guidance).toContain(
+        'This is the only one with both initials and "Jr." on file, so check that it is the person meant. candidates also lists 2 with only part of that on file, who can be meant too.',
+      );
+    });
+
+    it.each([
+      {
+        why: 'two have it',
+        pi_name: 'Tolliver Jr., J.',
+        people: [
+          person('James', 'Tolliver Jr.', 833),
+          person('Jane', 'Tolliver', 832),
+          person('John', 'TOLLIVER, JR', 834),
+        ],
+      },
+      {
+        why: 'nobody has it',
+        pi_name: 'Tolliver Jr., J.',
+        people: [person('James', 'Tolliver III', 833), person('Jane', 'Tolliver', 832)],
+      },
+      {
+        why: 'someone without it has both initials, and the one with it has not',
+        pi_name: 'Tolliver JA Jr.',
+        people: [
+          person('James', 'Tolliver Jr.', 833),
+          person('John', 'Tolliver', 836, { middle: 'Abel' }),
+          person('Jane', 'Tolliver', 837, { middle: 'Ada' }),
+        ],
+      },
+    ])('but not when $why', async ({ people, pi_name }) => {
+      held(...people);
+      const answer = await getPortfolio({ pi_name });
+      expect(answer).toMatchObject({
+        status: 'ambiguous',
+        candidate_count: people.length,
+        ...NOBODY,
+      });
+    });
+  });
+
+  it('in one case still finds whoever has the letters in their name, beside the initials', async () => {
+    serve(nih, {
+      projects: [
+        naming(10_900_001, [person('John', 'Tolliver', 821)]),
+        naming(10_900_002, [person('Joseph', 'Tolliver', 822)]),
+        naming(10_900_003, [person('James', 'Tolliver', 823, { middle: 'Owen' })]),
+        naming(10_900_004, [person('James', 'Tolliver', 824, { middle: 'Ray' })]),
+      ],
+    });
+    const { candidates } = await getPortfolio({ pi_name: 'TOLLIVER, JO' });
+    expect(candidates.map((item) => [item.profile_id, item.name_match]).toSorted()).toEqual([
+      [821, 'partial'],
+      [822, 'partial'],
+      [823, 'partial'],
+    ]);
+  });
+
+  it.each([
+    { stored: 'Marrow-Fenn', pi_name: 'Marrow Fenn, Adolfo' },
+    { stored: 'Marrow Fenn', pi_name: 'Marrow-Fenn, Adolfo' },
+    { stored: 'Marrow Fenn', pi_name: 'Adolfo Marrow-Fenn' },
+    { stored: 'Marrow-Fenn', pi_name: 'Adolfo Marrow Fenn' },
+  ])('finds $stored when written "$pi_name"', async ({ pi_name, stored }) => {
+    serve(nih, { projects: [naming(10_900_001, [person('Adolfo', stored, 831)])] });
+    const { candidates, guidance, status } = await getPortfolio({ pi_name });
+    expect(status).toBe('resolved');
+    expect(candidates).toMatchObject([{ profile_id: 831, name_match: 'exact' }]);
+    expect(guidance).toBeNull();
+  });
+
+  it('is exact on a suffix only when it is on file', async () => {
+    const son = naming(10_900_001, [person('Alford', 'Marrowby Jr.', 841)]);
+    const father = naming(10_900_002, [person('Alford', 'Marrowby', 842)]);
+    serve(nih, { projects: [son, father] });
+    const both = await getPortfolio({ pi_name: 'Marrowby Jr, Alford' });
+    expect(both).toMatchObject({ status: 'resolved', investigator: { profile_id: 841 } });
+    expect(both.candidates.map((item) => [item.profile_id, item.name_match])).toEqual([
+      [841, 'exact'],
+      [842, 'partial'],
+    ]);
+    expect(both.guidance).toContain('only investigator named exactly "Marrowby Jr, Alford"');
+
+    serve(nih, { projects: [father] });
+    // Another year, or the answer comes from the cache.
+    const alone = await getPortfolio({ pi_name: 'Alford Marrowby, Jr., MD', fiscal_years: [2023] });
+    expect(alone.candidates).toMatchObject([{ profile_id: 842, name_match: 'partial' }]);
+    expect(alone.guidance).toContain(
+      'No investigator is named exactly "Alford Marrowby, Jr.". This is the only one whose name fits it in part, so check that it is the person meant.',
+    );
+  });
+
+  it.each([
+    'Marrowby QT',
+    'MARROWBY QT',
+    'Dr. Marrowby, Quillon T.',
+    'Quillon T. Marrowby, PhD',
+    'Marrowby, Quillon T, Jr',
+  ])('is searched only at the organization given, as in "%s"', async (pi_name) => {
+    serve(nih, {
+      projects: [
+        naming(10_900_001, [quillon], { organization: WESTERMOOR }),
+        naming(10_900_002, [person('Quentin', 'Marrowby', 851, { middle: 'T.' })]),
+      ],
+    });
+    const answer = await getPortfolio({ pi_name, org_name: 'WESTERMOOR' });
+    expect(answer).toMatchObject({ rows_matched: 1, investigator: { profile_id: 801 } });
+    expect(askedOf(nih)[0]?.criteria.org_names).toEqual(['WESTERMOOR']);
+  });
+
+  it.each(['Marrowby Q', 'Q. Marrowby', 'Quillon T. Marrowby', 'Marrowby, Quillon T.'])(
+    'is read as before when nothing is left out and one letter stands alone: "%s"',
+    async (pi_name) => {
+      serve(nih, { projects: [naming(10_900_001, [quillon])] });
+      const { guidance, status } = await getPortfolio({ pi_name });
+      expect(status).toBe('resolved');
+      expect(guidance).toBe(
+        pi_name.includes('Quillon')
+          ? null
+          : `No investigator is named exactly "${pi_name}". This is the only one whose name contains every part of it, so check that it is the person meant.`,
+      );
+    },
+  );
+});
+
 describe('a name is ambiguous', () => {
   const namesakes = [
     naming(10_900_001, [person('Wren', 'Tolliver', 531)], { fiscal_year: 2018 }),

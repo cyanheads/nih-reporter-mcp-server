@@ -18,10 +18,11 @@ import * as usStates from '@/data/us-states.js';
 const { ACTIVITY_CODE_BY_CODE, ACTIVITY_CODES } = activityCodes;
 const { AGENCIES, AGENCY_BY_CODE } = agencies;
 const { AWARD_TYPE_BY_CODE, AWARD_TYPES } = awardTypes;
-const { DEPARTMENT_BY_NAME, DEPARTMENTS } = departments;
-const { FUNDING_MECHANISM_BY_CODE, FUNDING_MECHANISMS } = fundingMechanisms;
+const { DEPARTMENTS } = departments;
+const { FUNDING_MECHANISMS } = fundingMechanisms;
 const { IC_BY_CODE, ICS, ICS_BY_ABBREVIATION } = ics;
-const { ORGANIZATION_TYPES, ORGANIZATION_TYPES_BY_CODE } = organizationTypes;
+const { ORGANIZATION_TYPE_BY_CODE, ORGANIZATION_TYPE_CODES, ORGANIZATION_TYPES } =
+  organizationTypes;
 const { RETIRED_SPENDING_CATEGORIES, SPENDING_CATEGORIES, SPENDING_CATEGORY_BY_ID } =
   spendingCategories;
 const { US_STATE_BY_CODE, US_STATES } = usStates;
@@ -61,9 +62,8 @@ describe.each<{ key: string; lookup: ReadonlyMap<unknown, unknown>; rows: readon
   { key: 'code', lookup: ACTIVITY_CODE_BY_CODE, rows: ACTIVITY_CODES },
   { key: 'code', lookup: AGENCY_BY_CODE, rows: AGENCIES },
   { key: 'code', lookup: AWARD_TYPE_BY_CODE, rows: AWARD_TYPES },
-  { key: 'name', lookup: DEPARTMENT_BY_NAME, rows: DEPARTMENTS },
-  { key: 'code', lookup: FUNDING_MECHANISM_BY_CODE, rows: FUNDING_MECHANISMS },
   { key: 'code', lookup: IC_BY_CODE, rows: ICS },
+  { key: 'code', lookup: ORGANIZATION_TYPE_BY_CODE, rows: ORGANIZATION_TYPE_CODES },
   { key: 'id', lookup: SPENDING_CATEGORY_BY_ID, rows: SPENDING_CATEGORIES },
   { key: 'code', lookup: US_STATE_BY_CODE, rows: US_STATES },
 ])('the lookup of $rows.length rows by $key', ({ key, lookup, rows }) => {
@@ -234,7 +234,10 @@ describe('funding mechanisms', () => {
   });
 
   it('knows contracts by the words on their rows', () => {
-    expect(FUNDING_MECHANISM_BY_CODE.get('NSRDC')?.rowText).toBe('R and D Contracts');
+    expect(repeated(FUNDING_MECHANISMS.map(({ code }) => code))).toEqual([]);
+    expect(FUNDING_MECHANISMS.find(({ code }) => code === 'NSRDC')?.rowText).toBe(
+      'R and D Contracts',
+    );
   });
 
   it('spells no two mechanisms alike on a row', () => {
@@ -275,14 +278,17 @@ describe('organization types', () => {
     expect(repeated(ORGANIZATION_TYPES.map(({ code, name }) => `${code} ${name}`))).toEqual([]);
   });
 
-  it('groups every pair under its code', () => {
-    expect([...ORGANIZATION_TYPES_BY_CODE.values()].flat()).toHaveLength(ORGANIZATION_TYPES.length);
-    for (const [code, group] of ORGANIZATION_TYPES_BY_CODE) {
-      expect(group.every((type) => type.code === code)).toBe(true);
-    }
+  it('says what each of the five codes means', () => {
+    expect(ORGANIZATION_TYPE_CODES).toEqual([
+      { code: '10', name: 'Higher education' },
+      { code: '20', name: 'Research institutes' },
+      { code: '30', name: 'Independent hospitals' },
+      { code: 'NP', name: 'Other nonprofits' },
+      { code: 'FP', name: 'For-profits' },
+    ]);
   });
 
-  it('uses only the five codes, or none', () => {
+  it('uses only those five codes, or none', () => {
     const known = new Set<string | null>(['10', '20', '30', 'FP', 'NP', null]);
     expect(ORGANIZATION_TYPES.filter(({ code }) => !known.has(code))).toEqual([]);
   });
@@ -295,20 +301,23 @@ describe('organization types', () => {
 
   it.each([
     ['10', 'SCHOOLS OF MEDICINE'],
+    ['10', 'COLLEGES OF PODIATRIC MEDICINE'],
+    ['10', 'PHYSICAL/OCCUPATIONAL THERAPY'],
     ['20', 'Research Institutes'],
     ['30', 'Independent Hospitals'],
     ['NP', 'Other Domestic Non-Profits'],
     ['FP', 'Domestic For-Profits'],
   ])('files under %s: %s', (code, name) => {
-    expect(ORGANIZATION_TYPES_BY_CODE.get(code)).toContainEqual({ code, name });
+    expect(ORGANIZATION_TYPES).toContainEqual({ code, name });
   });
 });
 
 describe('departments', () => {
   it('has 46, the literal NONE among them', () => {
-    expect(DEPARTMENTS).toHaveLength(46);
-    expect(DEPARTMENT_BY_NAME.has('NONE')).toBe(true);
-    expect(DEPARTMENT_BY_NAME.has('INTERNAL MEDICINE/MEDICINE')).toBe(true);
+    const names = DEPARTMENTS.map(({ name }) => name);
+    expect(names).toHaveLength(46);
+    expect(repeated(names)).toEqual([]);
+    expect(names).toEqual(expect.arrayContaining(['NONE', 'INTERNAL MEDICINE/MEDICINE']));
   });
 
   it('spells them in capitals, as rows do', () => {

@@ -7,7 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   projectFilterShape,
-  toCoreNumbers,
+  readGrantNumbers,
   validateFilters,
 } from '@/mcp-server/tools/project-filters.js';
 import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
@@ -155,34 +155,43 @@ describe('refusals', () => {
       const error = await refusal({
         project_nums: [
           'R01CA900001',
-          'r01ca90000',
+          'r01ca900',
           '10000001',
           'HHSP233209900059I',
           '5P30CA900010-10',
+          'N01HC95160-27-0-1',
+          'CA900011, CA900012',
+          'CA900013',
         ],
       });
       expect(error).toMatchObject({
         code: JsonRpcErrorCode.ValidationError,
         data: {
           reason: 'invalid_identifier',
-          rejected: ['r01ca90000', '10000001', 'HHSP233209900059I'],
+          rejected: [
+            'r01ca900',
+            '10000001',
+            'HHSP233209900059I',
+            'N01HC95160-27-0-1',
+            'CA900011, CA900012',
+          ],
         },
       });
-      for (const value of ['r01ca90000', '10000001', 'HHSP233209900059I']) {
-        expect(error.message).toContain(value);
-      }
-      expect(error.message).not.toContain('P30CA900010');
+      expect(error.message).toBe(
+        'Each entry of project_nums has to be one grant number, and these are not: "r01ca900", "10000001", "HHSP233209900059I", "N01HC95160-27-0-1", "CA900011, CA900012".',
+      );
     });
   });
 });
 
-describe('toCoreNumbers', () => {
-  it('pairs each value with its core number and keeps the order', () => {
-    expect(toCoreNumbers(['5R01CA900001-03', 'p30 ca900010'])).toEqual([
-      { core: 'R01CA900001', value: '5R01CA900001-03' },
-      { core: 'P30CA900010', value: 'p30 ca900010' },
+describe('readGrantNumbers', () => {
+  it('pairs each value with what it is read as and keeps the order', () => {
+    expect(readGrantNumbers(['5R01CA900001-03', 'ca900011', 'p30 ca900010'])).toMatchObject([
+      { grant: { kind: 'grant', core: 'R01CA900001' }, value: '5R01CA900001-03' },
+      { grant: { kind: 'short', number: 'CA900011' }, value: 'ca900011' },
+      { grant: { kind: 'grant', core: 'P30CA900010' }, value: 'p30 ca900010' },
     ]);
-    expect(toCoreNumbers([])).toEqual([]);
+    expect(readGrantNumbers([])).toEqual([]);
   });
 });
 
@@ -229,6 +238,17 @@ describe('the schema', () => {
     { name: 'an unknown text field', input: { text_fields: ['authors'] }, path: 'text_fields.0' },
     { name: 'an unknown role', input: { agency_role: 'both' }, path: 'agency_role' },
     { name: 'an unknown match', input: { org_match: 'fuzzy' }, path: 'org_match' },
+    { name: 'a profile id of zero', input: { pi_profile_ids: [0] }, path: 'pi_profile_ids.0' },
+    {
+      name: 'a profile id past what the source reads',
+      input: { pi_profile_ids: [7, 2_147_483_648] },
+      path: 'pi_profile_ids.1',
+    },
+    {
+      name: 'a name for a profile id',
+      input: { pi_profile_ids: ['Marrowby'] },
+      path: 'pi_profile_ids.0',
+    },
     { name: 'a negative amount', input: { award_amount_min: -1 }, path: 'award_amount_min' },
     { name: 'cents', input: { award_amount_max: 10.5 }, path: 'award_amount_max' },
     {
@@ -249,6 +269,7 @@ describe('the schema', () => {
     ['spending_categories', 25, (index: number) => `${index + 1}`],
     ['study_sections', 5, (index: number) => `S${index}`],
     ['project_nums', 50, (index: number) => `R01CA9000${index + 10}`],
+    ['pi_profile_ids', 50, (index: number) => index + 1],
     ['org_names', 25, (index: number) => `ORG ${index}`],
     ['org_states', 60, (index: number) => `S${index}`],
     ['org_countries', 25, (index: number) => `COUNTRY ${index}`],
@@ -298,6 +319,7 @@ describe('the schema', () => {
       'org_names',
       'org_states',
       'organization_types',
+      'pi_profile_ids',
       'project_nums',
       'spending_categories',
       'study_sections',

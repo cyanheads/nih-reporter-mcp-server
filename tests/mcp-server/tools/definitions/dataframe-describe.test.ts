@@ -38,6 +38,8 @@ const COLUMNS = {
     'study_section_name VARCHAR',
     'org_name VARCHAR',
     'org_ipf_code VARCHAR',
+    'org_type_code VARCHAR',
+    'org_type_name VARCHAR',
     'org_department VARCHAR',
     'org_city VARCHAR',
     'org_state VARCHAR',
@@ -46,9 +48,11 @@ const COLUMNS = {
     'award_amount DOUBLE',
     'direct_cost DOUBLE',
     'indirect_cost DOUBLE',
+    'is_multiyear BOOLEAN',
     'is_active BOOLEAN',
     'project_start DATE',
     'project_end DATE',
+    'budget_start DATE',
     'budget_end DATE',
   ],
   award_year_ics: [
@@ -102,6 +106,18 @@ describe('a canvas with rows on it', () => {
         expect(text).toContain(`| \`${column.name}\` | ${column.type} | ${column.description} |`);
       }
     }
+  });
+
+  it('says what a null means in a multi-year flag and in an organization type', async () => {
+    const { tables } = await describeCanvas(await stageSmallCanvas());
+    const about = Object.fromEntries(
+      tables.flatMap(({ columns }) => columns.map(({ description, name }) => [name, description])),
+    );
+    expect(about.is_multiyear).toMatch(/False is RePORTER's N.*Null.*before FY2010/);
+    expect(about.org_type_code).toMatch(/Null.*NIH.*outside the US.*university contracts/);
+    expect(about.org_type_name).toMatch(/null/i);
+    expect(about.budget_start).toMatch(/null/);
+    expect(about.award_amount).toMatch(/multi-year award.*budget period/);
   });
 
   it('says how many subprojects it leaves out, and which cohorts it holds', async () => {

@@ -5,12 +5,14 @@
  */
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { FULL_RECORD, FULL_SOURCE_ROW } from '../../../fixtures/full-project.js';
+import { grantYear } from '../../../fixtures/lookup-rows.js';
 import { projectRow, projectRows } from '../../../fixtures/source-rows.js';
 import { settle, useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
 import { failureOf, type SearchAnswer, search, TOOLS } from '../../../helpers/lookup-tools.js';
+import { serve } from '../../../helpers/nih-source.js';
 
 useFakeClock();
 const nih = useFakeNih();
@@ -71,7 +73,15 @@ describe('each filter', () => {
     { input: { org_names: ['LAKEHOLLOW'] }, criteria: { org_names: ['LAKEHOLLOW'] } },
     {
       input: { org_names: ['NORTH LAKEHOLLOW STATE UNIVERSITY'], org_match: 'exact' },
-      criteria: { org_names_exact_match: ['NORTH LAKEHOLLOW STATE UNIVERSITY'] },
+      criteria: {
+        org_names_exact_match: [
+          'NORTH LAKEHOLLOW STATE UNIVERSITY',
+          'NORTH  LAKEHOLLOW STATE UNIVERSITY',
+          'NORTH LAKEHOLLOW  STATE UNIVERSITY',
+          'NORTH LAKEHOLLOW STATE  UNIVERSITY',
+          'NORTH LAKEHOLLOW STATE UNIVERSITY ',
+        ],
+      },
     },
     { input: { org_states: ['mn'] }, criteria: { org_states: ['MN'] } },
     { input: { org_countries: ['United States'] }, criteria: { org_countries: ['UNITED STATES'] } },
@@ -165,6 +175,79 @@ describe('each filter', () => {
     });
     expect(data.reason).toBe('no_filters');
     expect(nih.requests).toHaveLength(0);
+  });
+});
+
+describe('pi_name as papers and CVs write it', () => {
+  it.each<{ criteria: Record<string, string>[]; notice: string; pi_name: string }>([
+    {
+      pi_name: 'Marrowby QT',
+      criteria: [
+        { last_name: 'Marrowby', first_name: 'Q' },
+        { last_name: 'QT', first_name: 'Marrowby' },
+      ],
+      notice:
+        '"QT" was read as a name and as initials. For the initials RePORTER was asked for the last name "Marrowby" and a first name with Q in it, but not for the T, which nihreporter_get_pi_portfolio checks. If it is only a name, write it as "Qt".',
+    },
+    {
+      pi_name: 'SMITH, JO',
+      criteria: [
+        { last_name: 'SMITH', first_name: 'JO' },
+        { last_name: 'SMITH', first_name: 'J', middle_name: 'O' },
+      ],
+      notice:
+        '"JO" was read as a name and as initials. For the initials RePORTER was asked for the last name "SMITH", a first name with J in it, and a middle name with O in it. People with no middle name on file can be missed. Mixed case settles it: "Doudna JA" is initials, and "Li, Bo" is a name.',
+    },
+    {
+      pi_name: 'Dr. Quillon Marrowby',
+      criteria: [{ any_name: 'Quillon Marrowby' }],
+      notice: '"Dr." was left out, so the name searched was "Quillon Marrowby".',
+    },
+    {
+      pi_name: 'Quillon Marrowby, PhD',
+      criteria: [{ any_name: 'Quillon Marrowby' }],
+      notice: '"PhD" was left out, so the name searched was "Quillon Marrowby".',
+    },
+    {
+      pi_name: 'Marrowby, Quillon, Jr',
+      criteria: [{ last_name: 'Marrowby', first_name: 'Quillon' }],
+      notice: '"Jr" was left out, so the name searched was "Marrowby, Quillon".',
+    },
+  ])('sends every reading of "$pi_name" at once and says so', async (expected) => {
+    nih.projects([projectRow()]);
+    const answer = await search({ pi_name: expected.pi_name, org_names: ['LAKEHOLLOW'] });
+    expect(nih.requests).toHaveLength(1);
+    expect(lastBody()?.criteria).toEqual({
+      exclude_subprojects: true,
+      org_names: ['LAKEHOLLOW'],
+      pi_names: expected.criteria,
+    });
+    expect(answer.notice).toBe(expected.notice);
+    expect(answer.text).toContain(expected.notice);
+    // What was asked for stays visible beside what was made of it.
+    expect(applied(answer).pi_name).toEqual([expected.pi_name]);
+  });
+
+  it('adds to the advice on a name that finds nothing', async () => {
+    nih.projects([]);
+    const { notice } = await search({ pi_name: 'Quillon Marrowby, PhD' });
+    expect(notice).toBe(
+      'No award-years matched that name. Try the last name alone, or nihreporter_get_pi_portfolio to list candidates. "PhD" was left out, so the name searched was "Quillon Marrowby".',
+    );
+  });
+
+  it.each([
+    'Marrowby',
+    'Marrowby Q',
+    'Q. Marrowby',
+    'Marrowby, Quillon T.',
+    'Marrow-Fenn, Adolfo',
+    'Marrow Fenn, Adolfo',
+    'JOHN LEE',
+    'Lin Yi Ma',
+  ])('says nothing about "%s"', async (pi_name) => {
+    nih.projects([projectRow()]);
+    expect((await search({ pi_name })).notice).toBeUndefined();
   });
 });
 
@@ -361,6 +444,119 @@ describe('codes', () => {
     ]);
     expect(applied(answer)).toMatchObject({ agencies: ['NCI'], project_nums: ['R01CA900001'] });
     expect(nih.requests).toHaveLength(1);
+  });
+});
+
+describe('grant numbers as papers write them', () => {
+  const FILLED =
+    'The serial number 90002 was filled to six digits, as 090002. If it had lost a digit, the grant meant is another one.';
+
+  beforeEach(() => {
+    serve(nih, {
+      projects: [
+        grantYear(10_000_061, 'R01CA900001', 2024),
+        grantYear(10_000_062, 'P30CA090002', 2024),
+        grantYear(10_000_063, 'K99HL900003', 2022),
+        grantYear(10_000_064, 'R00HL900003', 2024),
+      ],
+    });
+  });
+
+  it('without an activity code are looked up together and sent as the grants found', async () => {
+    const answer = await search({
+      project_nums: ['CA-900001', 'NIH RO1 CA-900001-05A1', 'CA90002'],
+    });
+    expect(nih.requests.map(({ body }) => body.criteria.project_nums)).toEqual([
+      ['CA900001', 'CA090002'],
+      ['R01CA900001', 'P30CA090002'],
+    ]);
+    expect(answer.projects.map(({ core_project_num }) => core_project_num)).toEqual([
+      'P30CA090002',
+      'R01CA900001',
+    ]);
+    expect(answer.unmatched_values).toEqual([]);
+    expect(applied(answer).project_nums).toEqual(['R01CA900001', 'P30CA090002']);
+    expect(answer.code_resolution).toEqual([
+      {
+        input: 'project_nums',
+        value: 'CA-900001',
+        sent_as: 'R01CA900001',
+        status: 'unlisted_confirmed',
+        note: 'RePORTER holds one grant under CA900001.',
+      },
+      {
+        input: 'project_nums',
+        value: 'NIH RO1 CA-900001-05A1',
+        sent_as: 'R01CA900001',
+        status: 'normalized',
+        note: 'The activity code RO1 was read as R01. Covers every year of the grant.',
+      },
+      {
+        input: 'project_nums',
+        value: 'CA90002',
+        sent_as: 'P30CA090002',
+        status: 'unlisted_confirmed',
+        note: `RePORTER holds one grant under CA090002. ${FILLED}`,
+      },
+    ]);
+    expect(answer.text).toContain(FILLED);
+  });
+
+  it('that several grants share stop the search, and every one of them is named', async () => {
+    const { data, message, text } = await failureOf(TOOLS.search, {
+      project_nums: ['R01CA900001', 'HL900003'],
+    });
+    const says = 'project_nums "HL900003" could be any of 2 grants: K99HL900003 or R00HL900003.';
+    expect(message).toBe(says);
+    expect(text).toContain(says);
+    expect(data).toMatchObject({
+      reason: 'ambiguous_identifier',
+      ambiguous: [
+        { input: 'project_nums', value: 'HL900003', grants: ['K99HL900003', 'R00HL900003'] },
+      ],
+    });
+    // The lookup was sent, and the search was not.
+    expect(nih.requests).toHaveLength(1);
+  });
+
+  it('that no grant has find nothing, and never every award', async () => {
+    const answer = await search({ project_nums: ['CA900008', 'CA90009'] });
+    expect(nih.requests.at(-1)?.body.criteria.project_nums).toEqual(['CA900008', 'CA090009']);
+    expect(answer).toMatchObject({ projects: [], total: 0 });
+    expect(answer.unmatched_values).toEqual([
+      { filter: 'project_nums', value: 'CA900008' },
+      { filter: 'project_nums', value: 'CA090009' },
+    ]);
+    expect(answer.notice).toContain('Nothing in this set matches "CA900008", "CA090009".');
+  });
+});
+
+describe('text with an apostrophe', () => {
+  it('is sent in both spellings, shown as typed, and the plain name is offered', async () => {
+    nih.projects([projectRow()]);
+    const answer = await search({ text: 'Parkinson’s disease' });
+    expect(lastBody()?.criteria.advanced_text_search).toEqual({
+      operator: 'and',
+      search_field: ALL_TEXT,
+      search_text: '("Parkinson\'s" OR "Parkinson’s") AND disease',
+    });
+    expect(applied(answer)).toMatchObject({
+      text: ["Parkinson's disease"],
+      text_operator: ['and'],
+    });
+    const says =
+      'RePORTER takes a word with \'s and the same word without it for two different ones, and text has only the first. To cover both forms, write (Parkinson\'s OR Parkinson) in text, with text_operator "advanced".';
+    expect(answer.notice).toBe(says);
+    expect(answer.text).toContain(says);
+  });
+
+  it.each([
+    { text: "O'Brien", text_operator: 'and' },
+    { text: "Alzheimers' disease", text_operator: 'and' },
+    { text: "(Parkinson's OR Parkinson) AND disease", text_operator: 'advanced' },
+  ] as const)('has nothing to add to $text', async (input) => {
+    nih.projects([projectRow()]);
+    expect((await search(input)).notice).toBeUndefined();
   });
 });
 

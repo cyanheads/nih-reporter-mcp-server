@@ -14,7 +14,7 @@ import {
   initReporterService,
 } from '@/services/reporter/reporter-service.js';
 
-// createApp() reads the canvas variable this writes, so it comes first.
+// createApp() reads the canvas variables this writes, so it comes first.
 applyCanvasDefaults();
 const gates = readToolGates();
 

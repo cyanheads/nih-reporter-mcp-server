@@ -41,7 +41,7 @@ describe('requests', () => {
       {
         from: 'projects',
         criteria: {
-          project_num_split: { ic_code: 'CA', serial_num: '900300' },
+          project_nums: ['CA900300'],
           exclude_subprojects: true,
         },
         offset: 0,
@@ -71,7 +71,7 @@ describe('requests', () => {
     await getProject('10400001', { include_subprojects: true });
     expect(askedOf(nih).map(({ criteria }) => Object.keys(criteria)[0])).toEqual([
       'appl_ids',
-      'project_num_split',
+      'project_nums',
       'project_nums',
       'core_project_nums',
     ]);

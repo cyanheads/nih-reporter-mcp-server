@@ -9,7 +9,8 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import type { ToolGates } from '@/config/server-config.js';
 import { resolveCodes } from '@/services/codes/code-resolver.js';
-import { toAwardRow } from '@/services/funding/award-row.js';
+import { cleanText, toAwardRow } from '@/services/funding/award-row.js';
+import { profileIdsOn } from '@/services/funding/cohort-reader.js';
 import { createCallBudget } from '@/services/reporter/call-budget.js';
 import { getReporterService, PROJECT_WINDOW } from '@/services/reporter/reporter-service.js';
 import { countInput } from '../count-input.js';
@@ -18,17 +19,20 @@ import {
   clampedSchema,
   codeResolutionSchema,
   emptyYearsNotice,
+  possessiveNotice,
   renderAppliedFilters,
   renderClamped,
   renderCodeResolution,
   renderNotice,
   renderUnmatchedValues,
+  sharedNamesNotice,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
-import { MAX_PROFILE_ID, parseInvestigatorName } from '../investigator-name.js';
+import { type InvestigatorName, nameNotes, parseInvestigatorName } from '../investigator-name.js';
 import { integer, NOT_REPORTED } from '../markdown-text.js';
-import { blankAsUnset, listWithDefault, optionalList, optionalText } from '../optional-input.js';
+import { blankAsUnset, listWithDefault, optionalText } from '../optional-input.js';
+import { type SharedName, sharedNames } from '../organization-names.js';
 import {
   type AppliedFilter,
   appliedFilters,
@@ -80,25 +84,27 @@ const limitInput = countInput({
 /** What the page can't say by itself. */
 interface PageFacts {
   filters: ProjectFilters;
-  hasName: boolean;
+  /** Whether no row comes before or after this page. */
+  holdsWholeSet: boolean;
   includesSubprojects: boolean;
-  /** Whether rows come before or after this page. */
-  isOneOfSeveral: boolean;
   isStrict: boolean;
+  name: InvestigatorName | undefined;
   offset: number;
   rowCount: number;
+  /** Values of org_names that several organizations on the page answer to. */
+  shared: readonly SharedName[];
   total: number;
-  unmatched: readonly UnmatchedValue[];
+  unmatched: UnmatchedValue[];
   /** Fiscal year of each row, or null when the page isn't the whole set. */
   yearsHeld: number[] | null;
 }
 
 /** Why nothing matched, as far as the filters suggest it. The first that applies is the likeliest. */
-function emptyResultAdvice({ filters, hasName }: PageFacts): string {
+function emptyResultAdvice({ filters, name }: PageFacts): string {
   if (filters.text) {
     return 'No award-years matched. Try text_operator "or", fewer words, or drop the narrowest filter. nihreporter_list_reference topic text_search has the syntax.';
   }
-  if (hasName) {
+  if (name) {
     return 'No award-years matched that name. Try the last name alone, or nihreporter_get_pi_portfolio to list candidates.';
   }
   if (filters.org_names?.length) {
@@ -110,11 +116,13 @@ function emptyResultAdvice({ filters, hasName }: PageFacts): string {
 function noticesFor(facts: PageFacts): string[] {
   const {
     filters,
+    holdsWholeSet,
     includesSubprojects,
-    isOneOfSeveral,
     isStrict,
+    name,
     offset,
     rowCount,
+    shared,
     total,
     unmatched,
     yearsHeld,
@@ -123,7 +131,15 @@ function noticesFor(facts: PageFacts): string[] {
   if (total === 0) notices.push(emptyResultAdvice(facts));
   else if (offset >= total) notices.push(`Offset ${offset} is past the last of ${total} rows.`);
 
-  notices.push(...unmatchedNotice(unmatched));
+  if (name) notices.push(...nameNotes(name, { isCompared: false }));
+  notices.push(
+    ...unmatchedNotice(unmatched, { includesSubprojects }),
+    ...sharedNamesNotice(shared, {
+      isWholeSet: holdsWholeSet,
+      seeAll: 'organization on the rows names them all.',
+    }),
+    ...possessiveNotice(filters),
+  );
   if (filters.spending_categories?.length && !includesSubprojects) {
     notices.push(
       "NIH puts spending categories on a center's subprojects, which are left out here. Set include_subprojects to see them.",
@@ -140,7 +156,7 @@ function noticesFor(facts: PageFacts): string[] {
       "Subproject amounts are already inside their parent's amount. Don't add these rows up.",
     );
   }
-  if (isOneOfSeveral && !isStrict) {
+  if (!holdsWholeSet && !isStrict) {
     notices.push(
       'Paging on in this sort can repeat some rows and miss others. Use sort "appl_id" to walk a full set.',
     );
@@ -157,14 +173,8 @@ export function buildSearchProjectsTool(gates: ToolGates) {
     input: z.object({
       ...projectFilterShape,
       pi_name: optionalText(
-        'Principal investigator as "Last, First", "First Last", or a last name alone. Matches parts of names, so other people can come back too.',
+        'Principal investigator as "Last, First", "First Last", a last name alone, or a last name with initials ("Doudna JA"). Titles, degrees, and suffixes such as Jr are left out. Matches parts of names, so other people can come back too.',
       ),
-      pi_profile_ids: optionalList(z.number().int().min(1).max(MAX_PROFILE_ID), {
-        max: 50,
-        description:
-          'Principal investigators by profile id, which tells namesakes apart. Matches awards that name any of them.',
-        itemDescription: 'The profile_id of an investigator on a row.',
-      }),
       include_subprojects: z
         .boolean()
         .default(false)
@@ -281,9 +291,18 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'A value in project_nums is not a grant number.',
+        when: 'A value in project_nums is not a grant number, or holds more than one.',
         recovery:
-          'Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project.',
+          'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+        thrownBy: 'service',
+      },
+      {
+        reason: 'ambiguous_identifier',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'Several grants share a number in project_nums that has no activity code.',
+        recovery:
+          'Put the grant you mean in its place, or every grant this error lists, and call nihreporter_search_projects again. nihreporter_get_project with the short number shows what each one is.',
         thrownBy: 'service',
       },
       {
@@ -339,7 +358,6 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         limit: requested,
         offset,
         pi_name,
-        pi_profile_ids,
         sort: chosenSort,
         sort_order,
         ...given
@@ -349,7 +367,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       const call = createCallBudget(ctx);
       const { clamped, value: limit } = limitInput.apply(requested, ctx, NAME);
 
-      validateFilters(given, pi_name !== undefined || pi_profile_ids !== undefined);
+      validateFilters(given, pi_name !== undefined);
       const sort = chosenSort ?? (given.text ? 'relevance' : 'appl_id');
       if (sort === 'relevance' && !given.text) {
         throw ctx.fail('conflicting_filters', 'sort "relevance" needs text.');
@@ -365,16 +383,13 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       const { codeResolution, filters } = await resolveCodes(given, call);
       const ownFilters: AppliedFilter[] = [
         ...(pi_name ? [{ filter: 'pi_name', values: [pi_name] }] : []),
-        ...(pi_profile_ids
-          ? [{ filter: 'pi_profile_ids', values: pi_profile_ids.map(String) }]
-          : []),
         { filter: 'include_subprojects', values: [String(include_subprojects)] },
       ];
       ctx.enrich({
         applied_filters: [...appliedFilters(filters), ...ownFilters],
         code_resolution: codeResolution,
         unmatched_values: null,
-        clamped: clamped ? [clamped] : [],
+        clamped,
       });
 
       const { rows, searchUrl, total } = await getReporterService().searchProjects(
@@ -382,8 +397,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
           criteria: {
             ...toCriteria(filters),
             exclude_subprojects: !include_subprojects,
-            ...(name && { pi_names: [name.criterion] }),
-            ...(pi_profile_ids && { pi_profile_ids }),
+            ...(name && { pi_names: name.criteria }),
             ...(sort === 'relevance' && { use_relevance: true }),
           },
           fields: [...PROJECT_ROW_FIELDS, ...include.flatMap((part) => OPTIONAL_ROW_FIELDS[part])],
@@ -395,15 +409,21 @@ export function buildSearchProjectsTool(gates: ToolGates) {
       );
 
       const holdsWholeSet = offset === 0 && rows.length === total;
-      const unmatched = unmatchedValues(filters, holdsWholeSet ? rows.map(toAwardRow) : null);
+      const unmatched = holdsWholeSet
+        ? unmatchedValues(filters, rows.map(toAwardRow), profileIdsOn(rows))
+        : unmatchedValues(filters, null);
       const notices = noticesFor({
         filters,
-        hasName: name !== undefined,
+        holdsWholeSet,
         includesSubprojects: include_subprojects,
-        isOneOfSeveral: offset > 0 || rows.length < total,
         isStrict: sort === 'appl_id',
+        name,
         offset,
         rowCount: rows.length,
+        shared: sharedNames(
+          filters,
+          rows.map(({ organization }) => cleanText(organization?.org_name)),
+        ),
         total,
         unmatched: unmatched ?? [],
         yearsHeld: holdsWholeSet ? rows.map((row) => row.fiscal_year) : null,

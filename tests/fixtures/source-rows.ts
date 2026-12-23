@@ -31,6 +31,13 @@ export interface SourceOrganization {
   primary_uei: string | null;
 }
 
+/** What kind of organization holds the award. NIH sends one even on a row that names no organization. */
+export interface SourceOrganizationType {
+  code: string | null;
+  is_other: boolean | null;
+  name: string | null;
+}
+
 export interface SourceFunding {
   abbreviation: string;
   code: string;
@@ -64,8 +71,11 @@ export interface SourceProject {
   funding_mechanism: string | null;
   indirect_cost_amt: number | null;
   is_active: boolean | null;
+  /** `Y` or `N`, and null on every award before FY2010 and on some later ones. */
+  multiyear_award_flag: string | null;
   opportunity_number: string | null;
   organization: SourceOrganization | null;
+  organization_type: SourceOrganizationType | null;
   phr_text: string | null;
   pref_terms: string | null;
   principal_investigators: SourcePerson[] | null;
@@ -130,6 +140,7 @@ export function projectRow(overrides: Partial<SourceProject> = {}): SourceProjec
     funding_mechanism: 'Non-SBIR/STTR',
     indirect_cost_amt: 150_000,
     is_active: true,
+    multiyear_award_flag: 'N',
     opportunity_number: 'PAR-00-001',
     organization: {
       city: null,
@@ -144,6 +155,7 @@ export function projectRow(overrides: Partial<SourceProject> = {}): SourceProjec
       org_zipcode: '550000001',
       primary_uei: 'ZZTESTUEI001',
     },
+    organization_type: { code: '10', is_other: false, name: 'SCHOOLS OF MEDICINE' },
     phr_text: 'Invented rows keep tests away from real people.',
     pref_terms: 'Affect;Biological Models;Testing',
     principal_investigators: [

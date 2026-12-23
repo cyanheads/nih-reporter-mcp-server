@@ -159,7 +159,7 @@ export function buildDataframeQueryTool(gates: ToolGates) {
         NAME,
         config.canvas.defaultRowLimit,
       );
-      ctx.enrich({ clamped: clamped ? [clamped] : [] });
+      ctx.enrich({ clamped });
 
       const store = getFundingStore();
       if (!store) throw canvasNotFound();

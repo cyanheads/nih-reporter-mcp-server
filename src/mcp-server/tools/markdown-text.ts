@@ -18,6 +18,9 @@ export const integer = new Intl.NumberFormat('en-US');
 /** Joins names for prose, as in "A, B, and C". */
 export const allOf = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
+/** Joins alternatives for prose, as in "A, B, or C". */
+export const anyOf = new Intl.ListFormat('en-US', { type: 'disjunction' });
+
 const DOLLARS = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',

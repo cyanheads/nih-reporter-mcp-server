@@ -9,6 +9,7 @@ import { ACTIVITY_CODE_BY_CODE } from '@/data/activity-codes.js';
 import { AWARD_TYPE_BY_CODE } from '@/data/award-types.js';
 import { FUNDING_MECHANISMS } from '@/data/funding-mechanisms.js';
 import { ICS_BY_ABBREVIATION } from '@/data/ics.js';
+import { ORGANIZATION_TYPE_BY_CODE } from '@/data/organization-types.js';
 import { US_STATE_BY_CODE } from '@/data/us-states.js';
 import type { AwardRow } from './award-row.js';
 
@@ -23,6 +24,7 @@ export const DIMENSIONS = [
   'study_section',
   'opportunity_number',
   'organization',
+  'organization_type',
   'department',
   'org_state',
   'org_country',
@@ -30,8 +32,17 @@ export const DIMENSIONS = [
 
 export type Dimension = (typeof DIMENSIONS)[number];
 
+/**
+ * The multi-year awards among some award-years, whose one amount pays for several years. The count is null when
+ * RePORTER flags none of the award-years either way, since 0 would claim that there are none.
+ */
+interface MultiyearFigures {
+  multiyear_award_amount: number | null;
+  multiyear_award_years: number | null;
+}
+
 /** Figures over a whole set of award-years. An amount is null, never 0, when no row carries one. */
-export interface FundingTotals {
+export interface FundingTotals extends MultiyearFigures {
   active_award_amount: number | null;
   active_award_years: number;
   award_years: number;
@@ -39,13 +50,15 @@ export interface FundingTotals {
   first_fiscal_year: number | null;
   last_fiscal_year: number | null;
   median_award_amount: number | null;
+  /** Award-years that RePORTER flags neither way. */
+  multiyear_unknown_award_years: number;
   projects: number;
   subprojects_counted: number;
   total_award_amount: number | null;
 }
 
 /** The award-years that share one value of a dimension. A null `key` holds the rows with no value. */
-export interface FundingGroup {
+export interface FundingGroup extends MultiyearFigures {
   award_years: number;
   award_years_without_amount: number;
   key: string | null;
@@ -62,6 +75,9 @@ export interface Breakdown {
   dimension: Dimension;
   groups: FundingGroup[];
 }
+
+/** What an award-year adds to a set: its amount, or the part of it that one funder paid, and its flag. */
+type Share = Pick<AwardRow, 'award_amount' | 'is_multiyear'>;
 
 interface DimensionRule {
   key(row: AwardRow): string | null;
@@ -105,6 +121,11 @@ const RULES: Record<Exclude<Dimension, 'funding_ic'>, DimensionRule> = {
   organization: {
     key: (row) => row.org_ipf_code ?? row.org_name,
     label: (row) => row.org_name,
+  },
+  organization_type: {
+    key: (row) => row.org_type_code,
+    // Not the name on the row, which is one of the many schools and institutions that share a code.
+    label: (row) => ORGANIZATION_TYPE_BY_CODE.get(row.org_type_code ?? '')?.name ?? null,
   },
   department: { key: (row) => row.org_department },
   org_state: {
@@ -175,6 +196,8 @@ function totalsOf(rows: readonly AwardRow[]): FundingTotals {
     total_award_amount: sum(amounts),
     award_years_without_amount: rows.length - amounts.length,
     median_award_amount: median(amounts),
+    ...multiyearFigures(rows),
+    multiyear_unknown_award_years: rows.filter((row) => row.is_multiyear === null).length,
     active_award_years: active.length,
     active_award_amount: sum(publishedAmounts(active)),
     first_fiscal_year: years[0] ?? null,
@@ -186,25 +209,18 @@ function totalsOf(rows: readonly AwardRow[]): FundingTotals {
 function groupsOf(rows: readonly AwardRow[], dimension: Dimension): FundingGroup[] {
   const tallies = new Map<
     string | null,
-    {
-      amounts: number[];
-      awardYears: number;
-      label: string | null;
-      labelYear: number;
-      projects: Set<string>;
-    }
+    { label: string | null; labelYear: number; projects: Set<string>; shares: Share[] }
   >();
 
   for (const row of rows) {
-    for (const { key, label, amount } of sharesOf(row, dimension)) {
+    for (const { key, label, award_amount } of sharesOf(row, dimension)) {
       let tally = tallies.get(key);
       if (tally === undefined) {
-        tally = { amounts: [], awardYears: 0, label: null, labelYear: 0, projects: new Set() };
+        tally = { label: null, labelYear: 0, projects: new Set(), shares: [] };
         tallies.set(key, tally);
       }
-      tally.awardYears += 1;
       tally.projects.add(row.project_key);
-      if (amount !== null) tally.amounts.push(amount);
+      tally.shares.push({ award_amount, is_multiyear: row.is_multiyear });
       if (key !== null && label !== null && row.fiscal_year >= tally.labelYear) {
         tally.label = label;
         tally.labelYear = row.fiscal_year;
@@ -212,15 +228,19 @@ function groupsOf(rows: readonly AwardRow[], dimension: Dimension): FundingGroup
     }
   }
 
-  const groups = Array.from(tallies, ([key, tally]) => ({
-    key,
-    label: tally.label,
-    award_years: tally.awardYears,
-    projects: tally.projects.size,
-    award_years_without_amount: tally.awardYears - tally.amounts.length,
-    total_award_amount: sum(tally.amounts),
-    median_award_amount: median(tally.amounts),
-  }));
+  const groups = Array.from(tallies, ([key, { label, projects, shares }]) => {
+    const amounts = publishedAmounts(shares);
+    return {
+      key,
+      label,
+      award_years: shares.length,
+      projects: projects.size,
+      award_years_without_amount: shares.length - amounts.length,
+      total_award_amount: sum(amounts),
+      median_award_amount: median(amounts),
+      ...multiyearFigures(shares),
+    };
+  });
   return groups.sort(
     dimension === 'fiscal_year'
       ? (a, b) => compareKeys(a.key, b.key)
@@ -235,16 +255,16 @@ function groupsOf(rows: readonly AwardRow[], dimension: Dimension): FundingGroup
 function sharesOf(
   row: AwardRow,
   dimension: Dimension,
-): { amount: number | null; key: string | null; label: string | null }[] {
+): { award_amount: number | null; key: string | null; label: string | null }[] {
   if (dimension === 'funding_ic') {
-    return Array.from(sharesByFunder(row), ([ic, amount]) => ({
+    return Array.from(sharesByFunder(row), ([ic, award_amount]) => ({
       key: ic,
       label: icName(ic),
-      amount,
+      award_amount,
     }));
   }
   const rule = RULES[dimension];
-  return [{ key: rule.key(row), label: rule.label?.(row) ?? null, amount: row.award_amount }];
+  return [{ key: rule.key(row), label: rule.label?.(row) ?? null, award_amount: row.award_amount }];
 }
 
 /**
@@ -268,8 +288,17 @@ function sharesByFunder(row: AwardRow): Map<string | null, number | null> {
   return shares;
 }
 
-function publishedAmounts(rows: readonly AwardRow[]): number[] {
-  return rows.map((row) => row.award_amount).filter((amount) => amount !== null);
+function multiyearFigures(shares: readonly Share[]): MultiyearFigures {
+  const flagged = shares.filter((share) => share.is_multiyear === true);
+  const isKnown = shares.some((share) => share.is_multiyear !== null);
+  return {
+    multiyear_award_years: isKnown ? flagged.length : null,
+    multiyear_award_amount: sum(publishedAmounts(flagged)),
+  };
+}
+
+function publishedAmounts(shares: readonly Share[]): number[] {
+  return shares.map((share) => share.award_amount).filter((amount) => amount !== null);
 }
 
 function sum(amounts: readonly number[]): number | null {

@@ -51,7 +51,7 @@ it('adds one for each clamped count, tagged with the tool and the input and noth
 it('adds one for a count above a cap that the operator lowered', () => {
   const ctx = createMockContext();
   expect(limit.apply(50, ctx, 'nihreporter_dataframe_query', 40)).toEqual({
-    clamped: { applied: 40, input: 'limit', requested: 50 },
+    clamped: [{ applied: 40, input: 'limit', requested: 50 }],
     value: 40,
   });
   expect(recorded).toHaveLength(1);

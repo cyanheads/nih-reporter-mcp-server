@@ -5,6 +5,7 @@
  * @module tests/mcp-server/tools/definitions/lookup-tools-contract.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
@@ -80,6 +81,18 @@ const ANSWERED: Record<ToolName, { input: object; name: string }[]> = {
       input: { projects: ['P30AG900077', '75N93099D00001'], limit: 2 },
     },
     { name: 'answers about articles', input: { pmids: ['38000001', '1'] } },
+    {
+      name: 'answers about ten projects and defers the rest',
+      input: {
+        projects: ['P30AG900077', ...Array.from({ length: 11 }, (_, i) => `R01AG${900_100 + i}`)],
+        limit: 2,
+        offset: 1,
+      },
+    },
+    {
+      name: 'answers about a hundred articles and defers the rest',
+      input: { pmids: Array.from({ length: 103 }, (_, index) => `PMID: ${38_000_001 + index}`) },
+    },
   ],
   portfolio: [
     { name: 'answers about one person', input: { pi_profile_id: 99_100_001 } },
@@ -134,7 +147,13 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'invalid_identifier',
       input: { project_nums: ['75N93099D00001'] },
       recovery:
-        'Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project.',
+        'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+    },
+    {
+      reason: 'ambiguous_identifier',
+      input: { project_nums: ['AG900077'] },
+      recovery:
+        'Put the grant you mean in its place, or every grant this error lists, and call nihreporter_search_projects again. nihreporter_get_project with the short number shows what each one is.',
     },
     {
       reason: 'conflicting_filters',
@@ -169,9 +188,9 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
   getProject: [
     {
       reason: 'invalid_identifier',
-      input: { project: 'R01CA90007' },
+      input: { project: 'R01CA900' },
       recovery:
-        'Send a full core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
+        'Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
     },
   ],
   links: [
@@ -185,7 +204,7 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'invalid_identifier',
       input: { pmids: ['PMC38000001'] },
       recovery:
-        'Send numeric PMIDs, or project numbers like R01CA240638. Find projects with nihreporter_search_projects.',
+        'Send numeric PMIDs, or project numbers like R01CA240638, one to an entry. Find projects with nihreporter_search_projects.',
     },
     {
       reason: 'offset_beyond_window',
@@ -211,7 +230,7 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'conflicting_filters',
       input: { pi_profile_id: 1, org_name: 'WESTERMOOR' },
       recovery:
-        'Drop org_name and fiscal_years when sending pi_profile_id. For a filtered view use nihreporter_search_projects with pi_profile_ids.',
+        'Drop org_name and fiscal_years when sending pi_profile_id. For filtered rows use nihreporter_search_projects with pi_profile_ids, and for filtered totals nihreporter_analyze_funding with pi_profile_ids.',
     },
   ],
 };
@@ -354,7 +373,8 @@ describe.each(MODES)('$mode', ({ clamps, tools }) => {
     it.each(OWN_ERRORS[name])(
       'says the way out of $reason',
       async ({ input, reason, recovery }) => {
-        nih.projects([]);
+        // The other lookup, for a grant number, has two grants to find.
+        if (reason === 'unknown_code') nih.projects([]);
         const { code, data } = await failsWith(tool, input, recovery);
         expect({ code, reason: data.reason }).toEqual({
           code: JsonRpcErrorCode.ValidationError,
@@ -400,6 +420,16 @@ describe.each(MODES)('$mode', ({ clamps, tools }) => {
       expect(nih.requests).toHaveLength(when === 'before it starts' ? 0 : 1);
     });
   });
+});
+
+it('the links tool takes the same lists in both modes', () => {
+  const [clamping, refusing] = MODES.map(({ tools }) => {
+    const { properties } = z.toJSONSchema(tools.links.input, { io: 'input' });
+    const { limit: _, ...others } = properties ?? {};
+    return others;
+  });
+  expect(clamping).toEqual(refusing);
+  expect(clamping).toMatchObject({ projects: { maxItems: 500 }, pmids: { maxItems: 1000 } });
 });
 
 it('the shared failures are declared once, in the order of this list', () => {

@@ -25,7 +25,7 @@ const tools = buildFundingTools();
 
 const FY2024 = { fiscal_years: [2024] };
 const HINT =
-  'This deployment can total at most 5,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.';
+  'This deployment can total at most 15,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.';
 
 it('runs without the engine, or the rest of this file would prove nothing', async () => {
   expect(await getCanvas()?.healthCheck()).toBe(false);
@@ -53,14 +53,14 @@ describe('a cohort that one call can read', () => {
 });
 
 describe('a cohort that needs a canvas', () => {
-  it.each([5001, 15_001])('of %i rows is refused as one over 5,000 is', async (count) => {
-    nih.projects(fundedRows(1001, count, 10));
+  it('because it is too large is refused without a word about a canvas', async () => {
+    nih.projects(fundedRows(1001, 15_001, 10));
     const error = await failureOf(tools.analyze, FY2024);
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
       data: {
-        matched_rows: count,
-        reachable: 5000,
+        matched_rows: 15_001,
+        reachable: 15_000,
         reason: 'cohort_too_large',
         recovery: { hint: HINT },
       },

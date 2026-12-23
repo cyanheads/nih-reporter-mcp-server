@@ -3,15 +3,35 @@
  * @module data/organization-types
  */
 
-/** One code and name pair. A name can appear under several codes. */
+/** What one code stands for. */
+export interface OrganizationTypeCode {
+  code: string;
+  name: string;
+}
+
+/** One pair of code and name as awards carry it. A name can appear under several codes. */
 export interface OrganizationType {
-  /** `10` higher education, `20` research institutes, `30` independent hospitals, `NP` other nonprofits, `FP` for-profits. */
+  /** One of {@link ORGANIZATION_TYPE_CODES}, or null on awards that carry a name alone. */
   code: string | null;
   name: string;
 }
 
-export const SOURCE = 'Organization types on 21,000 RePORTER award rows across 22 fiscal years';
+export const SOURCE =
+  'Organization types on two samples of RePORTER award rows: 21,000 across 22 fiscal years, and 25,000 from FY1985 to FY2026';
 export const AS_OF = '2026-12-22';
+
+/** What each code says of an organization, whichever name its awards carry beside it. */
+export const ORGANIZATION_TYPE_CODES: readonly OrganizationTypeCode[] = [
+  { code: '10', name: 'Higher education' },
+  { code: '20', name: 'Research institutes' },
+  { code: '30', name: 'Independent hospitals' },
+  { code: 'NP', name: 'Other nonprofits' },
+  { code: 'FP', name: 'For-profits' },
+];
+
+export const ORGANIZATION_TYPE_BY_CODE: ReadonlyMap<string, OrganizationTypeCode> = new Map(
+  ORGANIZATION_TYPE_CODES.map((type) => [type.code, type]),
+);
 
 export const ORGANIZATION_TYPES: readonly OrganizationType[] = [
   { code: '10', name: 'BIOMED ENGR/COL ENGR/ENGR STA' },
@@ -29,6 +49,7 @@ export const ORGANIZATION_TYPES: readonly OrganizationType[] = [
   { code: '10', name: 'COLLEGE OF LETTERS & SCIENCE' },
   { code: '10', name: 'COLLEGE OF LIBERAL ARTS AND HUMAN SCIENCES' },
   { code: '10', name: 'COLLEGE OF PUBLIC HEALTH' },
+  { code: '10', name: 'COLLEGES OF PODIATRIC MEDICINE' },
   { code: '10', name: 'COMPUTER CENTER' },
   { code: '10', name: 'DIVISIONS OF ARTS, HUMANITIES, AND SOCIAL SERVICES' },
   { code: '10', name: 'Domestic Higher Education' },
@@ -44,6 +65,7 @@ export const ORGANIZATION_TYPES: readonly OrganizationType[] = [
   { code: '10', name: 'ORGANIZED RESEARCH UNITS' },
   { code: '10', name: 'OTHER SPECIALIZED SCHOOLS' },
   { code: '10', name: 'OVERALL MEDICAL' },
+  { code: '10', name: 'PHYSICAL/OCCUPATIONAL THERAPY' },
   { code: '10', name: 'PRIMATE CENTERS' },
   { code: '10', name: 'PUBLIC HEALTH' },
   { code: '10', name: 'PUBLIC POLICY' },
@@ -93,6 +115,3 @@ export const ORGANIZATION_TYPES: readonly OrganizationType[] = [
   { code: 'NP', name: 'Other Domestic Non-Profits' },
   { code: null, name: 'Independent Hospitals' },
 ];
-
-export const ORGANIZATION_TYPES_BY_CODE: ReadonlyMap<string | null, readonly OrganizationType[]> =
-  Map.groupBy(ORGANIZATION_TYPES, (type) => type.code);

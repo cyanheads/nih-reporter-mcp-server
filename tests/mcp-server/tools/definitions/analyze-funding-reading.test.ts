@@ -63,6 +63,7 @@ describe('what is asked of NIH', () => {
       'AwardAmount',
       'AwardType',
       'BudgetEnd',
+      'BudgetStart',
       'CongDist',
       'CoreProjectNum',
       'DirectCostAmt',
@@ -71,8 +72,10 @@ describe('what is asked of NIH', () => {
       'FundingMechanism',
       'IndirectCostAmt',
       'IsActive',
+      'MultiyearAwardFlag',
       'OpportunityNumber',
       'Organization',
+      'OrganizationType',
       'ProjectEndDate',
       'ProjectNum',
       'ProjectStartDate',
@@ -168,17 +171,17 @@ describe('a cohort that fits in one call', () => {
     expect(offsets()).toEqual([0]);
   });
 
-  it('takes 5,000 rows, in ten pages', async () => {
-    nih.projects(fundedRows(1001, 5000, 100));
+  it('takes 9,743 rows, in twenty pages', async () => {
+    nih.projects(fundedRows(1001, 9743, 100));
     const answer = await analyze(FY2024);
-    expect(answer.cohort).toMatchObject({ complete: true, matched_rows: 5000, read_rows: 5000 });
-    expect(answer.totals).toMatchObject({ award_years: 5000, total_award_amount: 500_000 });
+    expect(answer.cohort).toMatchObject({ complete: true, matched_rows: 9743, read_rows: 9743 });
+    expect(answer.totals).toMatchObject({ award_years: 9743, total_award_amount: 974_300 });
     expect(answer.guidance).toBeNull();
-    expect(offsets()).toEqual([0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500]);
+    expect(offsets()).toEqual(Array.from({ length: 20 }, (_, page) => page * 500));
   });
 });
 
-describe('9,743 rows, which take two calls', () => {
+describe('9,743 rows, of which one call has time for 5,000', () => {
   /** $974,300 in all: every row carries $100, and the last one of the first call has two funders. */
   const rows = fundedRows(1001, 9743, 100).with(
     4999,
@@ -186,7 +189,8 @@ describe('9,743 rows, which take two calls', () => {
   );
 
   it('are totalled only by the second, and a repeat of it asks NIH for nothing', async () => {
-    nih.projects(rows);
+    stopClock();
+    stopAfter(rows, 4500);
     const first = await analyze({ ...FY2024, group_by: ['fiscal_year', 'funding_ic'] });
     const canvas_id = canvasOf(first);
 

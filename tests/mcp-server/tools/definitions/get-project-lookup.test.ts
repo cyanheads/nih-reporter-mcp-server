@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { FULL_RECORD, FULL_SOURCE_ROW } from '../../../fixtures/full-project.js';
 import { contractYear, grantYear, organization, person } from '../../../fixtures/lookup-rows.js';
-import type { SourceProject } from '../../../fixtures/source-rows.js';
+import { publicationRow, type SourceProject } from '../../../fixtures/source-rows.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
 import { getProject } from '../../../helpers/lookup-tools.js';
@@ -19,13 +19,14 @@ const nih = useFakeNih();
 const lead = person('Quillon', 'Marrowby', 99_000_001);
 
 /**
- * Three years of one grant, the last of them with a supplement that has the highest appl_id. After the first, it
- * moved to another organization and investigator.
+ * Three years of one grant, the last of them with a supplement that has the highest appl_id. The first is a
+ * multi-year award. After it, the grant moved to another organization and investigator.
  */
 const HISTORY = [
   grantYear(10_200_001, 'R01CA900200', 2021, {
     award_amount: 400_000,
     award_type: '1',
+    multiyear_award_flag: 'Y',
     organization: organization('WESTERMOOR COLLEGE', '9900002'),
     principal_investigators: [
       person('Quillon', 'Marrowby', 99_000_001, { isContact: false }),
@@ -35,6 +36,7 @@ const HISTORY = [
   }),
   grantYear(10_200_002, 'R01CA900200', 2022, {
     award_amount: null,
+    multiyear_award_flag: null,
     principal_investigators: [lead],
     project_num: '5R01CA900200-02',
   }),
@@ -143,6 +145,7 @@ describe('a grant', () => {
         project_num: '3R01CA900200-03S1',
         award_type: '3',
         award_amount: 50_000,
+        is_multiyear: false,
         is_active: true,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
@@ -155,6 +158,7 @@ describe('a grant', () => {
         project_num: '5R01CA900200-03',
         award_type: '5',
         award_amount: 410_000,
+        is_multiyear: false,
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
@@ -167,6 +171,7 @@ describe('a grant', () => {
         project_num: '5R01CA900200-02',
         award_type: '5',
         award_amount: null,
+        is_multiyear: null,
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
@@ -179,6 +184,7 @@ describe('a grant', () => {
         project_num: '1R01CA900200-01',
         award_type: '1',
         award_amount: 400_000,
+        is_multiyear: true,
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
@@ -194,6 +200,9 @@ describe('a grant', () => {
       total_award_amount: 860_000,
       award_years_without_amount: 1,
       median_award_amount: 400_000,
+      multiyear_award_years: 1,
+      multiyear_award_amount: 400_000,
+      multiyear_unknown_award_years: 1,
       active_award_years: 1,
       active_award_amount: 50_000,
       first_fiscal_year: 2021,
@@ -201,6 +210,33 @@ describe('a grant', () => {
     });
     expect(project?.award_amount).toBe(410_000);
     expect(truncated).toBe(false);
+  });
+
+  it('marks the multi-year awards among its years in fields and adds no remark on them', async () => {
+    serve(nih, {
+      projects: [
+        grantYear(10_200_030, 'R01EY900230', 2026, {
+          award_amount: 898_334,
+          budget_end: '2030-09-29T00:00:00',
+          budget_start: '2026-09-30T00:00:00',
+          multiyear_award_flag: 'Y',
+          project_num: '1R01EY900230-01',
+        }),
+      ],
+    });
+    const answer = await getProject('1R01EY900230-01');
+    expect(answer).toMatchObject({
+      guidance: null,
+      project: { budget_end: '2030-09-29', budget_start: '2026-09-30', is_multiyear: true },
+      totals: { multiyear_award_amount: 898_334, multiyear_award_years: 1 },
+    });
+    expect(answer.notice).toBeUndefined();
+    const [header = [], , row = []] = answer.text
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .map((line) => line.split('|').map((part) => part.trim()));
+    expect(row[header.indexOf('Multiyear')]).toBe('yes');
+    expect(answer.text).toContain('**Multiyear award:** yes');
   });
 
   it('returns every field of the award it shows', async () => {
@@ -226,6 +262,211 @@ describe('a grant', () => {
       total_award_amount: null,
     });
     expect(text).not.toMatch(/\bnull\b|undefined|\$0/);
+  });
+});
+
+describe('a grant number as papers write it', () => {
+  const FILLED =
+    'The serial number 90230 was filled to six digits, as 090230. If it had lost a digit, the grant meant is another one.';
+  const CENTER = [
+    grantYear(10_201_001, 'P30CA090230', 2020, { project_num: '2P30CA090230-05A1' }),
+    grantYear(10_201_002, 'P30CA090230', 2021, { project_num: '5P30CA090230-06' }),
+  ];
+
+  it.each([
+    { input: 'CA900200', match: 'latest', shown: 10_200_003 },
+    { input: 'NIH grant no. CA-900200', match: 'latest', shown: 10_200_003 },
+    { input: 'CA900200 to T.L.', match: 'latest', shown: 10_200_003 },
+    { input: 'CA900200-01', match: 'exact', shown: 10_200_001 },
+    { input: 'NCI CA900200-3S1', match: 'exact', shown: 10_200_009 },
+    { input: 'K99/R00 CA900200-02', match: 'exact', shown: 10_200_002 },
+  ])(
+    'without its activity code, "$input" shows $shown as $match',
+    async ({ input, match, shown }) => {
+      serve(nih, { projects: [...HISTORY, STRANGER] });
+      const answer = await getProject(input);
+      expect(answer).toMatchObject({
+        found: true,
+        guidance: null,
+        query: { input, kind: 'short', resolved_as: 'R01CA900200' },
+        record_match: match,
+        project: { appl_id: shown },
+        related_projects: [],
+        totals: { award_years: 4, total_award_amount: 860_000 },
+      });
+      // The history tells which grant it is, so the lookup costs no request of its own.
+      expect(askedOf(nih).map(({ criteria }) => criteria)).toEqual([
+        { project_nums: ['CA900200'], exclude_subprojects: true },
+        { appl_ids: [shown] },
+        { core_project_nums: ['R01CA900200'] },
+      ]);
+    },
+  );
+
+  it.each([
+    { input: 'NIH R01CA900200', guidance: null },
+    { input: 'R01CA900200 (NCI) to T.L.', guidance: null },
+    { input: 'RO1 CA900200', guidance: 'The activity code RO1 was read as R01.' },
+    { input: 'R01CA9OO200', guidance: 'The serial number 9OO200 was read as 900200.' },
+  ])('with its activity code, "$input" is read as a grant', async ({ guidance, input }) => {
+    serve(nih, { projects: HISTORY });
+    expect(await getProject(input)).toMatchObject({
+      found: true,
+      guidance,
+      query: { input, kind: 'grant', resolved_as: 'R01CA900200' },
+      project: { appl_id: 10_200_003 },
+    });
+  });
+
+  it.each([
+    { input: 'P30 CA90230', kind: 'grant', match: 'latest', shown: 10_201_002 },
+    { input: 'CA90230', kind: 'short', match: 'latest', shown: 10_201_002 },
+    { input: 'NIH CA-90230-05A1', kind: 'short', match: 'exact', shown: 10_201_001 },
+  ])('"$input" is found with its zeros filled in, and says so', async (expected) => {
+    serve(nih, { projects: CENTER });
+    const { guidance, project, query, record_match, text } = await getProject(expected.input);
+    expect(query).toEqual({
+      input: expected.input,
+      kind: expected.kind,
+      resolved_as: 'P30CA090230',
+    });
+    expect([record_match, project?.appl_id]).toEqual([expected.match, expected.shown]);
+    expect(guidance).toBe(FILLED);
+    expect(text).toContain(FILLED);
+  });
+
+  it('shows the latest award when the year is not on record, and says both things', async () => {
+    serve(nih, { projects: CENTER });
+    const { guidance, record_match } = await getProject('CA90230-09');
+    expect(record_match).toBe('latest');
+    expect(guidance).toBe(
+      `${FILLED} RePORTER holds no award numbered CA090230-09, so the latest award of P30CA090230 is shown. funding_history lists the others.`,
+    );
+  });
+
+  it.each([
+    { input: 'CA90231', kind: 'short', resolved_as: 'CA090231' },
+    { input: 'P30 CA90231', kind: 'grant', resolved_as: 'P30CA090231' },
+  ])('is a miss when no grant has it, and still says what was read: "$input"', async (expected) => {
+    serve(nih, { projects: CENTER });
+    const answer = await getProject(expected.input);
+    expect(answer).toMatchObject({
+      found: false,
+      query: expected,
+      record_match: null,
+      project: null,
+      funding_history: [],
+      totals: null,
+      related_projects: [],
+      publications: null,
+    });
+    expect(answer.guidance).toBe(
+      `The serial number 90231 was filled to six digits, as 090231. If it had lost a digit, the grant meant is another one. ${MISS(expected.input)}`,
+    );
+    expect(nih.requests).toHaveLength(1);
+  });
+
+  it.each(['CA900200', 'CA900200-01', 'K99/R00CA900200'])(
+    'picks none of the grants that share it: "%s"',
+    async (input) => {
+      const career = grantYear(10_200_100, 'K99CA900200', 2018, {
+        principal_investigators: [lead],
+        project_title: 'The first years of it',
+      });
+      serve(nih, { projects: [career, ...HISTORY] });
+      const answer = await getProject(input);
+      expect(answer).toMatchObject({
+        found: false,
+        query: { input, kind: 'short', resolved_as: null },
+        record_match: null,
+        project: null,
+        funding_history: [],
+        totals: null,
+        subprojects: null,
+        publications: null,
+        truncated: false,
+      });
+      expect(answer.related_projects).toEqual([
+        {
+          core_project_num: 'R01CA900200',
+          activity_code: 'R01',
+          title: 'R01CA900200 in 2023',
+          contact_pi: 'Quillon Marrowby',
+          first_fiscal_year: 2021,
+          last_fiscal_year: 2023,
+          shares_investigator: null,
+        },
+        {
+          core_project_num: 'K99CA900200',
+          activity_code: 'K99',
+          title: 'The first years of it',
+          contact_pi: 'Quillon Marrowby',
+          first_fiscal_year: 2018,
+          last_fiscal_year: 2018,
+          shares_investigator: null,
+        },
+      ]);
+      const says =
+        '2 grants have the number CA900200: R01CA900200 and K99CA900200. related_projects says what each one is. Send the one you mean whole. To total them together, call nihreporter_analyze_funding with all of them in project_nums.';
+      expect(answer.guidance).toBe(says);
+      expect(answer.text).toContain(says);
+      expect(nih.requests).toHaveLength(1);
+    },
+  );
+
+  it('says what was filled in when several grants share it too', async () => {
+    serve(nih, { projects: [...CENTER, grantYear(10_201_009, 'R37CA090230', 2009)] });
+    const { guidance } = await getProject('CA90230');
+    expect(guidance).toMatch(
+      /^The serial number 90230 was filled .* 2 grants have the number CA090230: /,
+    );
+  });
+});
+
+describe('an older contract numbered like a grant', () => {
+  const NUMBER = 'N01HC900159';
+  // Its years are numbered in two ways, one of them with the three numbers of a contract.
+  const years = [
+    contractYear(10_330_001, `${NUMBER}-000`, 1997, { award_amount: 100 }),
+    contractYear(10_330_002, `${NUMBER}-001`, 1998, { award_amount: 200 }),
+    contractYear(10_330_003, `${NUMBER}-19-0-0`, 2010, { award_amount: 300 }),
+  ];
+  const links = [1, 2, 3].map((n) =>
+    publicationRow({ applid: 10_330_003, coreproject: NUMBER, pmid: 39_000_000 + n }),
+  );
+
+  it.each([
+    { input: NUMBER, kind: 'grant', match: 'latest', shown: 10_330_003 },
+    { input: 'NO1-HC-900159', kind: 'grant', match: 'latest', shown: 10_330_003 },
+    { input: `${NUMBER}-001`, kind: 'grant', match: 'exact', shown: 10_330_002 },
+    { input: 'HC900159', kind: 'short', match: 'latest', shown: 10_330_003 },
+    { input: '10330001', kind: 'appl_id', match: 'exact', shown: 10_330_001 },
+  ])('given as $input is found with its history and articles', async (expected) => {
+    serve(nih, { projects: years, links });
+    const answer = await getProject(expected.input);
+    expect(answer).toMatchObject({
+      found: true,
+      query: { kind: expected.kind, resolved_as: NUMBER },
+      record_match: expected.match,
+      project: { appl_id: expected.shown },
+      publications: { total_links: 3, pmids: [39_000_003, 39_000_002, 39_000_001] },
+      related_projects: [],
+      totals: { award_years: 3, total_award_amount: 600 },
+    });
+    expect(answer.funding_history.map(({ project_num }) => project_num)).toEqual([
+      `${NUMBER}-19-0-0`,
+      `${NUMBER}-001`,
+      `${NUMBER}-000`,
+    ]);
+  });
+
+  it('stands beside a grant that has its institute and serial number, and is no part of it', async () => {
+    serve(nih, { projects: [...years, grantYear(10_330_010, 'R01HC900159', 2001)] });
+    const answer = await getProject('R01HC900159');
+    expect(answer.funding_history).toHaveLength(1);
+    expect(answer.related_projects.map(({ core_project_num }) => core_project_num)).toEqual([
+      NUMBER,
+    ]);
   });
 });
 

@@ -30,7 +30,3 @@ export const FUNDING_MECHANISMS: readonly FundingMechanism[] = [
   { code: 'IM', name: 'Intramural Research', rowText: 'Intramural Research' },
   { code: 'Other', name: 'Other, Unknown, and Cancer Control (OT, UK, CP)', rowText: 'Other' },
 ];
-
-export const FUNDING_MECHANISM_BY_CODE: ReadonlyMap<string, FundingMechanism> = new Map(
-  FUNDING_MECHANISMS.map((mechanism) => [mechanism.code, mechanism]),
-);

@@ -161,6 +161,23 @@ export function getLinks(input: InputOf<LookupTools['links']>): Promise<LinksAns
   return answerOf(TOOLS.links, input);
 }
 
+/**
+ * Sends `deferred` back until a call leaves nothing, and returns every answer. Fails a walk that needs more
+ * than `most` calls.
+ */
+export async function followDeferred(
+  entries: string[],
+  most: number,
+  send: (left: string[]) => Promise<LinksAnswer>,
+): Promise<LinksAnswer[]> {
+  const answers: LinksAnswer[] = [];
+  for (let left = entries; left.length > 0; left = answers.at(-1)?.deferred ?? []) {
+    expect(answers.length).toBeLessThan(most);
+    answers.push(await send(left));
+  }
+  return answers;
+}
+
 export type PortfolioAnswer = Answer<LookupTools['portfolio'], 'clamped'>;
 
 export function getPortfolio(input: InputOf<LookupTools['portfolio']>): Promise<PortfolioAnswer> {

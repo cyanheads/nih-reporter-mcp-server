@@ -16,7 +16,6 @@ import * as organizationTypes from '@/data/organization-types.js';
 import * as spendingCategories from '@/data/spending-categories.js';
 import * as usStates from '@/data/us-states.js';
 import { MAX_CHECKED_VALUES } from '@/services/codes/code-resolver.js';
-import { ROWS_PER_CALL } from '@/services/funding/cohort-reader.js';
 import { MAX_STAGED_ROWS } from '@/services/funding/funding-store.js';
 import {
   MAX_PAGE_ROWS,
@@ -25,7 +24,7 @@ import {
 } from '@/services/reporter/reporter-service.js';
 import { countInput } from '../count-input.js';
 import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
-import { cell, inline, integer } from '../markdown-text.js';
+import { cell, inline, integer, table } from '../markdown-text.js';
 import { optionalText } from '../optional-input.js';
 
 const NAME = 'nihreporter_list_reference';
@@ -77,14 +76,6 @@ function describeIc(codes: readonly ics.Ic[]): string {
     .filter(Boolean)
     .join(' ');
 }
-
-const ORGANIZATION_TYPE_CODES: readonly Entry[] = [
-  { code: '10', name: 'Higher education', details: null },
-  { code: '20', name: 'Research institutes', details: null },
-  { code: '30', name: 'Independent hospitals', details: null },
-  { code: 'NP', name: 'Other nonprofits', details: null },
-  { code: 'FP', name: 'For-profits', details: null },
-];
 
 /** In every list, `code` is what the filter takes. */
 const CODE_LISTS: Record<CodeTopic, CodeList> = {
@@ -144,7 +135,7 @@ const CODE_LISTS: Record<CodeTopic, CodeList> = {
     source: organizationTypes.SOURCE,
     asOf: organizationTypes.AS_OF,
     entries: [
-      ...ORGANIZATION_TYPE_CODES,
+      ...organizationTypes.ORGANIZATION_TYPE_CODES.map((type) => ({ ...type, details: null })),
       ...[...Map.groupBy(organizationTypes.ORGANIZATION_TYPES, ({ name }) => name)].map(
         ([name, types]) => {
           const codes = types.map(({ code }) => code).filter((code) => code !== null);
@@ -182,16 +173,19 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **\`text_operator: "or"\`**: any one of the words is enough.
 - **\`text_operator: "advanced"\`**: AND, OR, NOT, and parentheses in \`text\` are operators, as in \`("base editing" OR "prime editing") AND NOT retina\`. AND goes before OR, and words side by side have AND between them. NOT follows a word, a phrase, or AND.
 - **Phrases:** double quotes keep words together, as in \`"electronic health record"\`. A word with punctuation inside it, such as \`COVID-19\` or \`HIV/AIDS\`, is a phrase without them.
-- **People and places:** \`text\` doesn't search names. Organizations go in \`org_names\`. Investigators go in \`pi_name\` on nihreporter_search_projects or nihreporter_get_pi_portfolio; nihreporter_analyze_funding has no investigator input.
+- **Accents** have to match: \`Guillain-Barré\` misses about half of what \`Guillain-Barre\` finds, and a word without its accent misses awards that only write it with one. To cover both, join them with OR.
+- **Apostrophes:** RePORTER takes a straight and a curly one inside a word for two spellings, so both are looked for, straight and curly, whichever is typed. A final \`'s\` makes another word: \`Parkinson's\` doesn't find \`Parkinson\`, and \`(Parkinson's OR Parkinson)\` with \`advanced\` finds both.
+- **People and places:** \`text\` doesn't search names. Organizations go in \`org_names\`. Investigators go in \`pi_name\` on nihreporter_search_projects or nihreporter_get_pi_portfolio; nihreporter_analyze_funding takes \`pi_profile_ids\` and no name.
 - **Too few hits:** try \`or\`, fewer words, or drop the narrowest other filter.`,
 
     identifiers: `How RePORTER names things:
 
 - **Core project number**, \`R01CA240638\`: activity code, institute code, and a six-digit serial number. It names one grant across all its years. The same serial number under another activity code (K99 then R00, or R01 then R37) is often the same grant.
 - **Award number**, \`5R01CA240638-03\`: award type, core project number, support year, and sometimes a suffix such as \`S1\` for a supplement or \`A1\` for a resubmission. It names one award-year.
+- **Grants in papers:** they are read as papers write them, such as \`NIH grant R01 CA-240638\`, \`P30 CA16042\` with a zero left out, \`RO1CA240638\` with a letter O, and \`CA240638\` without the activity code. Several grants can share a number of the last kind. nihreporter_get_project then lists them, and the \`project_nums\` filter names them in an error. The answer says which digits were filled in or letters corrected: a number that lost a digit can be another real grant.
 - **\`appl_id\`**, \`10380906\`: RePORTER's own number for one award-year. Each subproject has one too.
 - **\`subproject_id\`**: one part of a multi-project center. It shares the center's award number and fiscal year.
-- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: matched whole, since unrelated contracts share a core number. nihreporter_get_project reads one, and the \`project_nums\` filter doesn't.
+- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: matched whole, since unrelated contracts share a core number. nihreporter_get_project reads one, and the \`project_nums\` filter doesn't. An older one numbered like a grant, \`N01HC095159\`, is read as a grant everywhere.
 - **\`profile_id\`**: one investigator account. A person who has held several accounts can have several.
 - **Study section code**, \`CIDH\`: the bracketed code that ends a study section's name. Special emphasis panels share one code per institute, such as \`ZRG1\`.
 - **Opportunity number**, \`PA-20-185\` or \`RFA-CA-21-001\`: the funding announcement an application answered.
@@ -200,11 +194,12 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
     amounts: `How to read award amounts:
 
 - **One fiscal year:** an amount is the total awarded for one fiscal year, in nominal US dollars. The direct and indirect costs on a record don't add up to it on every award. FY2024 runs from October 1, 2023 to September 30, 2024.
+- **Multi-year awards:** some awards are paid for several years at once, and the whole sum is booked in one fiscal year. Where \`is_multiyear\` is true, the amount covers all of \`budget_start\` to \`budget_end\`. Null there means RePORTER doesn't say, as before FY2010. Totals give these awards' part in \`multiyear_award_amount\`: set it apart before comparing years.
 - **Null is not zero:** it means NIH published no amount. HRSA, SAMHSA, and VA awards never carry one, and part of the awards of the early years don't either.
 - **Subprojects:** their money is already inside the parent award's amount, so adding both counts it twice. nihreporter_analyze_funding counts each dollar once.
 - **Supplements:** separate awards, and they do add to a project's total.
 - **Several institutes:** an amount is the whole award. The \`administering_ic\` breakdown gives all of it to the institute that runs the award, and \`funding_ic\` gives each institute what it paid.
-- **Several investigators:** RePORTER publishes no share per person, so an investigator's total is the full amount of every award that names them.
+- **Several investigators:** RePORTER publishes no share per person, so an investigator's total is the full amount of every award that names them. For a group, send their ids to nihreporter_analyze_funding in \`pi_profile_ids\`: it counts each award once, however many of them it names.
 - **Active awards:** their amount is money already awarded for a period that hasn't ended, not what is left to spend.
 - **Placeholders:** a few awards are published at $1 and are counted as published.`,
 
@@ -214,8 +209,8 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **Search:** up to ${integer.format(MAX_PAGE_ROWS)} rows a page, and only the first ${integer.format(PROJECT_WINDOW)} rows of a search can be reached.
 - **Totals:** ${
       canvasEnabled
-        ? `nihreporter_analyze_funding reads up to ${integer.format(ROWS_PER_CALL)} rows a call and ${integer.format(PROJECT_WINDOW)} for one set of filters, continuing with the \`canvas_id\` it returns. Split a larger set by fiscal year or agency on one canvas.`
-        : `nihreporter_analyze_funding totals up to ${integer.format(ROWS_PER_CALL)} rows. Narrow a larger set by fiscal year or agency, and report each result separately.`
+        ? `nihreporter_analyze_funding totals up to ${integer.format(PROJECT_WINDOW)} rows for one set of filters. A call that runs out of time before every row is read returns a \`canvas_id\` to continue with. Split a larger set by fiscal year or agency on one canvas.`
+        : `nihreporter_analyze_funding totals up to ${integer.format(PROJECT_WINDOW)} rows. Narrow a larger set by fiscal year or agency, and report each result separately.`
     }${
       canvasEnabled
         ? `\n- **Staged rows:** a canvas holds up to ${integer.format(MAX_STAGED_ROWS)} award-years. List its tables with nihreporter_dataframe_describe and query them with nihreporter_dataframe_query.`
@@ -255,13 +250,11 @@ function renderEntries(entries: readonly Entry[]): string[] {
     { heading: 'Name', read: ({ name }: Entry) => name },
     { heading: 'Details', read: ({ details }: Entry) => details },
   ].filter(({ read }) => entries.some((entry) => read(entry) !== null));
-  const row = (cells: readonly string[]) => `| ${cells.join(' | ')} |`;
-  return [
-    row(columns.map(({ heading }) => heading)),
-    row(columns.map(() => ':---')),
+  return table(
+    columns.map(({ heading }) => heading),
     // A gap in a bundled table is the table's answer, so it doesn't read "not reported" as a gap in an award does.
-    ...entries.map((entry) => row(columns.map(({ read }) => cell(read(entry) ?? 'none')))),
-  ];
+    entries.map((entry) => columns.map(({ read }) => cell(read(entry) ?? 'none'))),
+  );
 }
 
 export function buildListReferenceTool(gates: ToolGates) {
@@ -334,7 +327,7 @@ export function buildListReferenceTool(gates: ToolGates) {
 
     handler({ filter, limit: requested, offset, topic }, ctx) {
       const { clamped, value: limit } = limitInput.apply(requested, ctx, NAME);
-      ctx.enrich({ clamped: clamped ? [clamped] : [] });
+      ctx.enrich({ clamped });
 
       if (isTextTopic(topic)) {
         return {
@@ -379,7 +372,7 @@ export function buildListReferenceTool(gates: ToolGates) {
           `## ${inline(topic)}`,
           '',
           ...(text === null ? [] : [text, '']),
-          ...(entries.length > 0 ? [...renderEntries(entries), ''] : []),
+          ...renderEntries(entries),
           text === null
             ? `**Entries:** ${entries.length} of ${total}. **Next offset:** ${next_offset ?? 'none'}.`
             : `**Entries:** ${total}, since this topic is text. **Next offset:** ${next_offset ?? 'none'}.`,

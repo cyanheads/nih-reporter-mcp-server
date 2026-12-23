@@ -91,6 +91,45 @@ describe('candidates', () => {
     ]);
   });
 
+  it('fit initials on the awards that have the middle name and on those that leave it out', () => {
+    const rows = [
+      naming(2024, [person('Wren', 'Tolliver', 701, { middle: 'Ada' })]),
+      naming(2010, [person('WREN', 'TOLLIVER', 701)]),
+      naming(2022, [person('Willa', 'Tolliver', 702)]),
+      naming(2023, [person('Wren', 'Tolliver', 703, { middle: 'Beth' })]),
+      naming(2025, [person('Wren', 'Tolliverson', 704, { middle: 'Ada' })]),
+    ];
+    for (const typed of ['Tolliver WA', 'Tolliver, W. A.']) {
+      expect(
+        tally(rows, typed).candidates.map((item) => [
+          item.profile_id,
+          item.name_match,
+          item.award_years,
+        ]),
+      ).toEqual([
+        [701, 'partial', 2],
+        [702, 'partial', 1],
+      ]);
+    }
+  });
+
+  it('are exact when any one of their awards has the suffix that was typed', () => {
+    const rows = [
+      naming(2024, [person('Wren', 'Tolliver', 701)]),
+      naming(2010, [person('WREN', 'TOLLIVER, JR', 701)]),
+      naming(2025, [person('Wren', 'Tolliver', 702)]),
+    ];
+    expect(
+      tally(rows, 'Tolliver, Wren, Jr.').candidates.map((item) => [
+        item.profile_id,
+        item.name_match,
+      ]),
+    ).toEqual([
+      [701, 'exact'],
+      [702, 'partial'],
+    ]);
+  });
+
   it('cover only the awards on which their name fits', () => {
     // One account under a former name, which the typed one does not fit.
     const rows = [

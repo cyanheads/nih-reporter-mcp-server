@@ -1,6 +1,6 @@
 # nih-reporter-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 18:40:24
+Generated on: 2026-12-23 00:23:32
 
 ```text
 nih-reporter-mcp-server/
@@ -169,7 +169,9 @@ nih-reporter-mcp-server/
 │   │   │   ├── input-notes.ts
 │   │   │   ├── investigator-name.ts
 │   │   │   ├── markdown-text.ts
+│   │   │   ├── name-words.ts
 │   │   │   ├── optional-input.ts
+│   │   │   ├── organization-names.ts
 │   │   │   ├── project-filters.ts
 │   │   │   ├── project-id.ts
 │   │   │   ├── project-record.ts
@@ -178,14 +180,17 @@ nih-reporter-mcp-server/
 │   │   └── server-instructions.ts
 │   ├── services/
 │   │   ├── codes/
-│   │   │   └── code-resolver.ts
+│   │   │   ├── code-resolver.ts
+│   │   │   └── find-grants.ts
 │   │   ├── funding/
 │   │   │   ├── aggregate-awards.ts
 │   │   │   ├── award-row.ts
+│   │   │   ├── caller-sql.ts
 │   │   │   ├── cohort-reader.ts
 │   │   │   └── funding-store.ts
 │   │   ├── investigators/
-│   │   │   └── candidates.ts
+│   │   │   ├── candidates.ts
+│   │   │   └── portfolio.ts
 │   │   ├── reporter/
 │   │   │   ├── call-budget.ts
 │   │   │   ├── read-all-links.ts
@@ -213,6 +218,7 @@ nih-reporter-mcp-server/
 │   │   ├── award-rows.ts
 │   │   ├── calls.ts
 │   │   ├── canvas.ts
+│   │   ├── cpu.ts
 │   │   ├── fake-clock.ts
 │   │   ├── fake-nih.ts
 │   │   ├── filters.ts
@@ -233,6 +239,7 @@ nih-reporter-mcp-server/
 │   │   │   │   ├── analyze-funding-answer.test.ts
 │   │   │   │   ├── analyze-funding-canvas.test.ts
 │   │   │   │   ├── analyze-funding-contract.test.ts
+│   │   │   │   ├── analyze-funding-investigators.test.ts
 │   │   │   │   ├── analyze-funding-limits.test.ts
 │   │   │   │   ├── analyze-funding-no-engine.test.ts
 │   │   │   │   ├── analyze-funding-notices.test.ts
@@ -265,6 +272,7 @@ nih-reporter-mcp-server/
 │   │   │   ├── investigator-name.test.ts
 │   │   │   ├── markdown-text.test.ts
 │   │   │   ├── optional-input.test.ts
+│   │   │   ├── organization-names.test.ts
 │   │   │   ├── project-filters-criteria.test.ts
 │   │   │   ├── project-filters-unmatched.test.ts
 │   │   │   ├── project-filters-validation.test.ts
@@ -276,7 +284,8 @@ nih-reporter-mcp-server/
 │   ├── services/
 │   │   ├── codes/
 │   │   │   ├── code-checks.test.ts
-│   │   │   └── code-readings.test.ts
+│   │   │   ├── code-readings.test.ts
+│   │   │   └── find-grants.test.ts
 │   │   ├── funding/
 │   │   │   ├── aggregate-breakdowns.test.ts
 │   │   │   ├── aggregate-properties.test.ts

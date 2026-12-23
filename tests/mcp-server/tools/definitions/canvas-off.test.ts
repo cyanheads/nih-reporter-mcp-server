@@ -88,7 +88,7 @@ describe.each(CLAMP_MODES)('the analysis while $mode', ({ clampLimits }) => {
 
   it('says what one call can do in place of how to go on', () => {
     expect(analyze.description).toBe(
-      "Total NIH funding for a set of awards, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. One call totals up to 5,000 rows.",
+      "Total NIH funding for a set of awards or a group of investigators, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. One call totals up to 15,000 rows. If a large set runs out of time, repeat the call: what was read is kept for an hour.",
     );
   });
 
@@ -98,7 +98,7 @@ describe.each(CLAMP_MODES)('the analysis while $mode', ({ clampLimits }) => {
       analyze.errors?.find((error) => error.reason === reason)?.recovery;
     expect(recoveryOf('conflicting_filters')).toMatch(/to total every active award\.$/);
     expect(recoveryOf('cohort_too_large')).toBe(
-      'This deployment can total at most 5,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.',
+      'This deployment can total at most 15,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.',
     );
   });
 

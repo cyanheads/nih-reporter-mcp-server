@@ -5,7 +5,9 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { inline } from './markdown-text.js';
+import { allOf, anyOf, inline, integer } from './markdown-text.js';
+import type { NamedOrganization, SharedName } from './organization-names.js';
+import { possessivesIn, type TextOperator } from './search-text.js';
 
 export const appliedFiltersSchema = z
   .array(
@@ -40,7 +42,7 @@ export const codeResolutionSchema = z
         status: z
           .enum(['normalized', 'unlisted_confirmed'])
           .describe(
-            'normalized when the value was only rewritten, unlisted_confirmed when it is in no bundled table and RePORTER was found to hold awards under it.',
+            'normalized when the value was only rewritten or is a grant number with no grant on record, unlisted_confirmed when it is in no bundled table and RePORTER was found to hold awards under it.',
           ),
         note: z
           .string()
@@ -62,17 +64,143 @@ export const unmatchedValuesSchema = z
   )
   .nullable()
   .describe(
-    'Organizations, countries, opportunity numbers, and grant numbers that no award in the set carries. Null when they were not checked, which takes every row of the set: a search whose first page holds all matches, or a finished analysis.',
+    'Organizations, countries, opportunity numbers, grant numbers, and investigator profile ids that no award in the set carries. Null when they were not checked, which takes every row of the set: a search whose first page holds all matches, or a finished analysis. With pi_profile_ids, an analysis also has to have read every row in one call, since rows kept on a canvas name no investigators.',
   );
 
-const eitherOf = new Intl.ListFormat('en-US', { type: 'disjunction' });
-
-/** What to do about values that matched nothing, for a tool's `notice`. No text when every value matched. */
-export function unmatchedNotice(items: readonly { value: string }[]): string[] {
-  if (items.length === 0) return [];
-  const values = items.map(({ value }) => `"${value}"`).join(', ');
+/**
+ * What to do about values that matched nothing, for a tool's `notice`. No text when every value matched.
+ *
+ * @param includesSubprojects - Whether the set can hold subprojects, which rules out one reason for a missing id.
+ */
+export function unmatchedNotice(
+  items: NonNullable<z.infer<typeof unmatchedValuesSchema>>,
+  { includesSubprojects }: { includesSubprojects: boolean },
+): string[] {
+  const isProfileId = ({ filter }: { filter: string }) => filter === 'pi_profile_ids';
+  const values = items.filter((item) => !isProfileId(item)).map(({ value }) => `"${value}"`);
+  const ids = [...new Set(items.filter(isProfileId).map(({ value }) => value))];
+  const [who, theId] = ids.length === 1 ? ['the person', 'the id'] : ['these people', 'the ids'];
+  const where = includesSubprojects ? '' : 'on subprojects or ';
   return [
-    `Nothing in this set matches ${values}. Check the spelling, or search one distinctive word alone.`,
+    ...(values.length > 0
+      ? [
+          `Nothing in this set matches ${values.join(', ')}. Any other filter may have left its awards out. Otherwise check the spelling, and for an organization search one distinctive word of its name alone.`,
+        ]
+      : []),
+    ...(ids.length > 0
+      ? [
+          `No award in this set names profile id ${anyOf.format(ids)}. RePORTER may name ${who} only ${where}outside any other filter, or may not hold ${theId}.`,
+        ]
+      : []),
+  ];
+}
+
+/**
+ * How many subprojects name the investigators asked for and are left out of the totals. No text when none do.
+ *
+ * @param count - Null when it isn't known.
+ */
+export function leftOutNotice(count: number | null, profileIds: readonly number[]): string[] {
+  if (count === 0) return [];
+  const opening = `Subprojects that name ${new Set(profileIds).size === 1 ? 'this investigator' : 'these investigators'} are not counted`;
+  return [
+    count === null
+      ? `${opening}, and RePORTER didn't say how many there are.`
+      : `${opening} (${countOfAwardYears(count)}), as in nihreporter_get_pi_portfolio. To list them, call nihreporter_search_projects with the same filters and include_subprojects true.`,
+  ];
+}
+
+/** "1 award-year", or "1,205 award-years". */
+export function countOfAwardYears(count: number): string {
+  return `${integer.format(count)} award-year${count === 1 ? '' : 's'}`;
+}
+
+/** The most organizations one value has named. The rest are counted. */
+const MAX_NAMED_ORGANIZATIONS = 10;
+
+/** A name whose own comma would read as the end of it is quoted. */
+function quoteIfSplit(name: string): string {
+  return name.includes(',') ? `"${name}"` : name;
+}
+
+function listOrganizations(
+  organizations: readonly NamedOrganization[],
+  isWholeSet: boolean,
+): string {
+  const named = organizations
+    .slice(0, MAX_NAMED_ORGANIZATIONS)
+    .map(({ awardYears, name }, index) => {
+      if (!isWholeSet) return quoteIfSplit(name);
+      const count = index === 0 ? countOfAwardYears(awardYears) : integer.format(awardYears);
+      return `${quoteIfSplit(name)} (${count})`;
+    });
+  const more = organizations.length - named.length;
+  return allOf.format(more > 0 ? [...named, `${integer.format(more)} more`] : named);
+}
+
+/**
+ * Which organizations a value of `org_names` finds when it finds several, since a total adds them together. It
+ * doesn't say that anything is wrong: the caller can have meant all of them.
+ *
+ * @param isWholeSet - Whether the names are those of every row. If not, their counts would describe one page.
+ * @param seeAll - Where all the names are, for a list that is cut.
+ */
+export function sharedNamesNotice(
+  shared: readonly SharedName[],
+  { isWholeSet, seeAll }: { isWholeSet: boolean; seeAll: string },
+): string[] {
+  if (shared.length === 0) return [];
+  const cut = shared.find(({ organizations }) => organizations.length > MAX_NAMED_ORGANIZATIONS);
+  return [
+    ...shared.flatMap((entry) => {
+      const { exact, organizations, values } = entry;
+      const quoted = allOf.format(values.map((value) => `"${value}"`));
+      const subject = isWholeSet ? quoted : `On this page alone, ${quoted}`;
+      const finds = values.length === 1 ? 'matches' : 'match the same';
+      return [
+        `${subject} ${finds} ${integer.format(organizations.length)} organizations: ${listOrganizations(organizations, isWholeSet)}.`,
+        ...(entry === cut ? [seeAll] : []),
+        ...exactNotice(values, exact),
+      ];
+    }),
+    'To keep only some of them, send their full names in org_names with org_match "exact".',
+  ];
+}
+
+/** Which of the organizations a value names in full. */
+function exactNotice(values: readonly string[], exact: readonly string[]): string[] {
+  if (exact.length === 0) return [];
+  if (values.length === 1) return ['One of them has exactly that name.'];
+  const quoted = allOf.format(exact.map((value) => `"${value}"`));
+  return [
+    exact.length === 1
+      ? `One of them has exactly the name ${quoted}.`
+      : `${exact.length} of them have exactly the names ${quoted}.`,
+  ];
+}
+
+/**
+ * How to find a name in both its forms, when `text` holds only the possessive: the source takes `Parkinson's` and
+ * `Parkinson` for different words. No text when it holds neither, or the plain name too.
+ */
+export function possessiveNotice({
+  text,
+  text_operator,
+}: {
+  text?: string | undefined;
+  text_operator: TextOperator;
+}): string[] {
+  const terms = text ? possessivesIn(text) : [];
+  if (terms.length === 0) return [];
+  const words = new Map(
+    terms.flatMap((term) => term.words).map((word) => [word.toUpperCase(), word]),
+  );
+  const advice =
+    text_operator === 'or'
+      ? `To cover both forms of ${allOf.format(words.values())}, add ${allOf.format(terms.map(({ plain }) => plain))} to text.`
+      : `To cover both forms, write ${allOf.format(terms.map(({ plain, typed }) => `(${typed} OR ${plain})`))} in text, with text_operator "advanced".`;
+  return [
+    `RePORTER takes a word with 's and the same word without it for two different ones, and text has only the first. ${advice}`,
   ];
 }
 
@@ -91,7 +219,7 @@ export function emptyYearsNotice(
     : [];
   if (empty.length === 0) return [];
   return [
-    `This set holds no award from ${eitherOf.format(empty.map((year) => `FY${year}`))}. NIH assigns spending categories to its own awards only, from FY2008, after the year has closed, so an empty year can be missing data and not zero funding.`,
+    `This set holds no award from ${anyOf.format(empty.map((year) => `FY${year}`))}. NIH assigns spending categories to its own awards only, from FY2008, after the year has closed, so an empty year can be missing data and not zero funding.`,
   ];
 }
 

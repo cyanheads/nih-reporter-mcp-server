@@ -37,8 +37,9 @@ function isNamed(row: SourceProject, wanted: NameParts): boolean {
 }
 
 const PROJECT_RULES: Record<string, Rule<SourceProject>> = {
+  // Case doesn't count here, and accents do.
   advanced_text_search: (row, { search_text }: { search_text: string }) =>
-    plain(row.project_title).includes(plain(search_text)),
+    (row.project_title ?? '').toUpperCase().includes(search_text.toUpperCase()),
   agencies: (row, codes: string[]) => codes.includes(row.agency_ic_admin?.abbreviation ?? ''),
   appl_ids: (row, ids: number[]) => ids.includes(row.appl_id),
   exclude_subprojects: (row, isExcluded: boolean) => !isExcluded || row.subproject_id === null,
@@ -53,16 +54,19 @@ const PROJECT_RULES: Record<string, Rule<SourceProject>> = {
             .some((held) => held.startsWith(word)),
         ),
     ),
+  // Whole names in any case, with the spaces as they are on file: one typed for two finds nothing.
+  org_names_exact_match: (row, names: string[]) =>
+    names.some((name) => name.toUpperCase() === row.organization?.org_name?.toUpperCase()),
   pi_names: (row, names: NameParts[]) => names.some((name) => isNamed(row, name)),
   pi_profile_ids: (row, ids: number[]) =>
     (row.principal_investigators ?? []).some(({ profile_id }) => ids.includes(profile_id ?? 0)),
-  project_num_split: (row, { ic_code, serial_num }: { ic_code: string; serial_num: string }) =>
-    row.core_project_num?.slice(3) === `${ic_code}${serial_num}`,
-  // By prefix, as on file: a number stored with a space inside isn't found by its whole number typed without.
+  // By prefix, from the start of the number or from its institute code, as on file: a number stored with a
+  // space inside isn't found by its whole number typed without.
   project_nums: (row, numbers: string[]) =>
-    numbers.some(
-      (number) =>
-        row.project_num?.startsWith(number) || row.core_project_num?.startsWith(number) === true,
+    numbers.some((number) =>
+      [row.project_num, row.core_project_num, row.core_project_num?.slice(3)].some((held) =>
+        held?.startsWith(number),
+      ),
     ),
   sub_project_only: (row, isOnly: boolean) => !isOnly || row.subproject_id !== null,
   // It orders the rows and leaves none out.

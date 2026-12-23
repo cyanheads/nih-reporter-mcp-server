@@ -38,9 +38,11 @@ const EMPTY_RECORD: ProjectRecord = {
   award_type: null,
   funding_mechanism: null,
   award_amount: null,
+  is_multiyear: null,
   is_active: null,
   project_start: null,
   project_end: null,
+  budget_start: null,
   budget_end: null,
   opportunity_number: null,
   study_section: null,
@@ -54,7 +56,6 @@ const EMPTY_RECORD: ProjectRecord = {
   indirect_cost: null,
   funding_ics: null,
   award_notice_date: null,
-  budget_start: null,
   congressional_district: null,
   assistance_listing: null,
   date_added: null,
@@ -72,7 +73,6 @@ const {
   indirect_cost: _indirect,
   funding_ics: _funders,
   award_notice_date: _notice,
-  budget_start: _budgetStart,
   congressional_district: _district,
   assistance_listing: _listing,
   date_added: _added,
@@ -114,6 +114,7 @@ describe('an empty row', () => {
         org_state: null,
         primary_uei: null,
       },
+      organization_type: { code: null, name: null },
     });
     expect(toProjectRecord(row)).toEqual(EMPTY_RECORD);
   });
@@ -130,7 +131,9 @@ describe('an empty row', () => {
         cong_dist: '',
         date_added: '',
         full_study_section: { name: '', srg_code: ' ' },
+        multiyear_award_flag: ' ',
         organization: { org_city: ' ', org_name: '', primary_uei: ' ' },
+        organization_type: { code: '', name: ' ' },
         phr_text: '\u2028',
         pref_terms: ' ',
         project_detail_url: ' ',
@@ -244,6 +247,7 @@ describe('partly filled parts', () => {
       agency_ic_admin: { abbreviation: null, code: null, name: 'An  Unlisted Center' },
       full_study_section: { name: 'Tidal Studies', srg_code: null },
       organization: { org_name: null, primary_uei: 'ZZTESTUEI077' },
+      organization_type: { code: null, name: 'N/A' },
     });
     expect(record.administering_ic).toEqual({
       abbreviation: null,
@@ -258,8 +262,19 @@ describe('partly filled parts', () => {
       ipf_code: null,
       name: null,
       state: null,
+      type_code: null,
+      type_name: 'N/A',
       uei: 'ZZTESTUEI077',
     });
+  });
+
+  it.each([
+    ['nothing in it', { org_name: null }],
+    ['blanks in it', { org_city: ' ', org_name: '' }],
+    ['nothing at all', null],
+  ])('are no organization when the source gives a type to one with %s', (_what, organization) => {
+    const organization_type = { code: null, name: 'Unavailable' };
+    expect(recordOf({ organization, organization_type }).organization).toBeNull();
   });
 
   it('keep a funder with no amount', () => {
@@ -267,6 +282,66 @@ describe('partly filled parts', () => {
       recordOf({ agency_ic_fundings: [{ abbreviation: 'NCI', fy: null, total_cost: null }] })
         .funding_ics,
     ).toEqual([{ abbreviation: 'NCI', fiscal_year: null, name: null, total_cost: null }]);
+  });
+});
+
+describe('an organization', () => {
+  it.each([
+    { code: '10', name: 'SCHOOLS OF MEDICINE' },
+    { code: null, name: 'Independent Hospitals' },
+    { code: 'NP', name: null },
+    { code: null, name: null },
+    { code: '10', name: 'Unavailable' },
+  ])('has the type code $code and the type name $name as published', ({ code, name }) => {
+    const { organization } = recordOf({ organization_type: { code, name } });
+    expect(organization).toMatchObject({
+      ipf_code: '9900001',
+      name: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
+      type_code: code,
+      type_name: name,
+    });
+  });
+
+  it('has no type when the source sends none', () => {
+    expect(recordOf({ organization_type: null }).organization).toMatchObject({
+      type_code: null,
+      type_name: null,
+    });
+  });
+
+  it('does not say whether its type was typed in, which RePORTER marks on ordinary types too', () => {
+    const { organization } = toProjectRecord(FULL_UPSTREAM);
+    expect(Object.keys(organization ?? {})).toEqual([
+      'name',
+      'department',
+      'city',
+      'state',
+      'country',
+      'ipf_code',
+      'type_code',
+      'type_name',
+      'uei',
+    ]);
+  });
+});
+
+describe('a multi-year award', () => {
+  it.each([
+    { flag: 'Y', isMultiyear: true },
+    { flag: 'N', isMultiyear: false },
+    { flag: null, isMultiyear: null },
+  ])('marked $flag has is_multiyear $isMultiyear and the period it pays for', (example) => {
+    expect(
+      recordOf({
+        budget_end: '2030-09-29T00:00:00',
+        budget_start: '2026-09-30T00:00:00',
+        multiyear_award_flag: example.flag,
+      }),
+    ).toMatchObject({
+      budget_end: '2030-09-29',
+      budget_start: '2026-09-30',
+      is_multiyear: example.isMultiyear,
+    });
   });
 });
 
@@ -363,11 +438,13 @@ describe('a search row', () => {
       'award_amount',
       'award_type',
       'budget_end',
+      'budget_start',
       'core_project_num',
       'fiscal_year',
       'funding_mechanism',
       'investigators',
       'is_active',
+      'is_multiyear',
       'opportunity_number',
       'organization',
       'program_officers',

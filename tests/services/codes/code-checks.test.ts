@@ -1,6 +1,6 @@
 /**
- * @fileoverview Values in no bundled table, which are looked up at NIH: what is asked, what an answer or a
- * failure is taken to mean, and how the outcome is reported.
+ * @fileoverview Values in no bundled table and grant numbers without an activity code, which are looked up at NIH:
+ * what is asked, what an answer or a failure is taken to mean, and how the outcome is reported.
  * @module tests/services/codes/code-checks.test
  */
 
@@ -11,6 +11,7 @@ import { projectRows } from '../../fixtures/source-rows.js';
 import { useFakeClock } from '../../helpers/fake-clock.js';
 import { type NihReply, pageOf, useFakeNih } from '../../helpers/fake-nih.js';
 import { type FilterInput, refusal, resolve } from '../../helpers/filters.js';
+import { serve } from '../../helpers/nih-source.js';
 
 useFakeClock();
 const nih = useFakeNih();
@@ -311,6 +312,153 @@ describe('a code without awards', () => {
       expect(error.message).toContain(code);
     }
     expect(error.message).toMatch(/Topic: (activity_codes|departments|ics)\b/);
+  });
+});
+
+describe('a grant number without its activity code', () => {
+  /** NIH holds one award-year under each of these numbers. */
+  const nihHoldsGrants = (...cores: string[]) =>
+    serve(nih, {
+      projects: projectRows(cores.length, (index) => ({ core_project_num: cores[index] ?? null })),
+    });
+
+  const FILLED =
+    'The serial number 90001 was filled to six digits, as 090001. If it had lost a digit, the grant meant is another one.';
+
+  it('is sent as the one grant on record under it', async () => {
+    nihHoldsGrants('R01CA900001');
+    const { codeResolution, filters } = await resolve({ project_nums: ['ca-900001'] });
+    expect(filters.project_nums).toEqual(['R01CA900001']);
+    expect(codeResolution).toEqual([
+      {
+        input: 'project_nums',
+        value: 'ca-900001',
+        sent_as: 'R01CA900001',
+        status: 'unlisted_confirmed',
+        note: 'RePORTER holds one grant under CA900001.',
+      },
+    ]);
+  });
+
+  it('is looked up in one request with every other one, after the codes', async () => {
+    nihHoldsGrants('R01CA900001', 'P30HL900002');
+    nih.next({ body: { meta: { total: 1 }, results: [] } });
+    const { filters } = await resolve({
+      activity_codes: ['Q01'],
+      project_nums: ['CA900001', 'R01CA900003', 'HL900002'],
+      text: 'marsh',
+    });
+    expect(criteriaSent()).toEqual([
+      { activity_codes: ['Q01'] },
+      { project_nums: ['CA900001', 'HL900002'], exclude_subprojects: true },
+    ]);
+    expect(filters.project_nums).toEqual(['R01CA900001', 'R01CA900003', 'P30HL900002']);
+  });
+
+  it('covers every year of the grant when it names one, and says so', async () => {
+    nihHoldsGrants('R01CA900001');
+    const { codeResolution, filters } = await resolve({ project_nums: ['CA900001-03'] });
+    expect(filters.project_nums).toEqual(['R01CA900001']);
+    expect(codeResolution[0]?.note).toBe(
+      'RePORTER holds one grant under CA900001. Covers every year of the grant.',
+    );
+  });
+
+  it('is one grant, however many ways it was given', async () => {
+    nihHoldsGrants('R01CA090001');
+    const { codeResolution, filters } = await resolve({
+      project_nums: ['CA90001', 'NIH CA-090001', 'R01CA090001', 'RO1 CA90001'],
+    });
+    expect(criteriaSent()).toEqual([{ project_nums: ['CA090001'], exclude_subprojects: true }]);
+    expect(filters.project_nums).toEqual(['R01CA090001']);
+    expect(
+      codeResolution.map(({ note, sent_as, status, value }) => [value, sent_as, status, note]),
+    ).toEqual([
+      [
+        'CA90001',
+        'R01CA090001',
+        'unlisted_confirmed',
+        `RePORTER holds one grant under CA090001. ${FILLED}`,
+      ],
+      [
+        'NIH CA-090001',
+        'R01CA090001',
+        'unlisted_confirmed',
+        'RePORTER holds one grant under CA090001.',
+      ],
+      [
+        'RO1 CA90001',
+        'R01CA090001',
+        'normalized',
+        `The activity code RO1 was read as R01. ${FILLED}`,
+      ],
+    ]);
+  });
+
+  it('stays in the request when nothing is on record under it, and says so', async () => {
+    nihHoldsGrants('R01CA900001');
+    const { codeResolution, filters } = await resolve({
+      project_nums: ['CA90001', 'CA900001', 'CA900009', 'HL900008-02'],
+    });
+    expect(filters.project_nums).toEqual(['CA090001', 'R01CA900001', 'CA900009', 'HL900008']);
+    expect(codeResolution.map(({ note, sent_as, status }) => [sent_as, status, note])).toEqual([
+      ['CA090001', 'normalized', `RePORTER holds no grant under CA090001. ${FILLED}`],
+      ['R01CA900001', 'unlisted_confirmed', 'RePORTER holds one grant under CA900001.'],
+      ['CA900009', 'normalized', 'RePORTER holds no grant under CA900009.'],
+      ['HL900008', 'normalized', 'RePORTER holds no grant under HL900008.'],
+    ]);
+  });
+
+  it('leaves the filter in place when nothing is on record under any of them', async () => {
+    nihHoldsGrants('R01CA900001');
+    const { filters } = await resolve({ project_nums: ['CA900008', 'CA900009'] });
+    expect(filters.project_nums).toEqual(['CA900008', 'CA900009']);
+  });
+
+  it('is refused when several grants share it, with every one of them named', async () => {
+    nihHoldsGrants('R01CA900001', 'R37CA090001', 'K99HL900002', 'R01CA090001', 'R00HL900002');
+    const error = await refusal({
+      project_nums: ['CA900001', 'ca90001', 'K99/R00 HL900002-01', 'CA900009'],
+    });
+    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(error.data).toEqual({
+      reason: 'ambiguous_identifier',
+      ambiguous: [
+        { input: 'project_nums', value: 'ca90001', grants: ['R37CA090001', 'R01CA090001'] },
+        {
+          input: 'project_nums',
+          value: 'K99/R00 HL900002-01',
+          grants: ['K99HL900002', 'R00HL900002'],
+        },
+      ],
+    });
+    expect(error.message).toBe(
+      `project_nums "ca90001" could be any of 2 grants: R37CA090001 or R01CA090001. ${FILLED} project_nums "K99/R00 HL900002-01" could be any of 2 grants: K99HL900002 or R00HL900002.`,
+    );
+  });
+
+  it('is not looked up when another value is refused without a request', async () => {
+    const project_nums = ['CA900001'];
+    for (const input of [
+      { project_nums, agencies: ['CB'] },
+      { project_nums, spending_categories: ['98'] },
+      { project_nums, activity_codes: ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06'] },
+      { project_nums: ['CA900001', '10000001'] },
+    ]) {
+      expect((await refusal(input)).data?.reason).toMatch(
+        /^(ambiguous_code|unknown_code|too_many|invalid_id)/,
+      );
+    }
+    expect(nih.requests).toEqual([]);
+  });
+
+  it('is not said to have no grant when the lookup fails', async () => {
+    nih.projects(() => ({ status: 500 }));
+    const error = await refusal({ project_nums: ['CA900001'] });
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'upstream_unavailable' },
+    });
   });
 });
 

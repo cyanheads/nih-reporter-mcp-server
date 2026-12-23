@@ -41,6 +41,8 @@ const FULL_AWARD_ROW: AwardRow = {
   study_section_name: 'Tidal Studies Study Section[TIDE]',
   org_name: 'WESTERMOOR MARINE INSTITUTE',
   org_ipf_code: '9900077',
+  org_type_code: '20',
+  org_type_name: 'Research Institutes',
   org_department: 'ZOOLOGY',
   org_city: 'GULLHAVEN',
   org_state: 'ME',
@@ -49,9 +51,11 @@ const FULL_AWARD_ROW: AwardRow = {
   award_amount: 1_234_567,
   direct_cost: 800_001,
   indirect_cost: 434_566,
+  is_multiyear: false,
   is_active: true,
   project_start: '2011-04-02',
   project_end: '2026-03-30',
+  budget_start: '2023-04-01',
   budget_end: '2024-03-31',
   funders: [
     { ic: 'NIAAA', ic_code: 'AA', amount: 1_000_000 },
@@ -79,6 +83,8 @@ const EMPTY_AWARD_ROW: AwardRow = {
   study_section_name: null,
   org_name: null,
   org_ipf_code: null,
+  org_type_code: null,
+  org_type_name: null,
   org_department: null,
   org_city: null,
   org_state: null,
@@ -87,9 +93,11 @@ const EMPTY_AWARD_ROW: AwardRow = {
   award_amount: null,
   direct_cost: null,
   indirect_cost: null,
+  is_multiyear: null,
   is_active: null,
   project_start: null,
   project_end: null,
+  budget_start: null,
   budget_end: null,
   funders: [],
 };
@@ -128,6 +136,7 @@ describe('toAwardRow', () => {
         org_state: null,
         primary_uei: null,
       },
+      organization_type: { code: null, name: null },
     });
     expect(toAwardRow(row)).toEqual(EMPTY_AWARD_ROW);
   });
@@ -140,10 +149,12 @@ describe('toAwardRow', () => {
       agency_ic_admin: { abbreviation: '', code: ' ', name: '' },
       award_type: '',
       budget_end: '',
+      budget_start: ' ',
       cong_dist: '  ',
       core_project_num: '',
       full_study_section: { name: ' ', srg_code: '' },
       funding_mechanism: '\t',
+      multiyear_award_flag: ' ',
       opportunity_number: '',
       organization: {
         dept_type: '',
@@ -153,6 +164,7 @@ describe('toAwardRow', () => {
         org_name: '',
         org_state: ' ',
       },
+      organization_type: { code: ' ', name: '' },
       project_end_date: ' ',
       project_num: ' ',
       project_start_date: '',
@@ -193,8 +205,74 @@ describe('toAwardRow', () => {
     { source: '2024-02-29', date: '2024-02-29' },
   ])('cuts the timestamp $source to $date', ({ source, date }) => {
     expect(
-      mapped({ budget_end: source, project_end_date: source, project_start_date: source }),
-    ).toMatchObject({ budget_end: date, project_end: date, project_start: date });
+      mapped({
+        budget_end: source,
+        budget_start: source,
+        project_end_date: source,
+        project_start_date: source,
+      }),
+    ).toMatchObject({
+      budget_end: date,
+      budget_start: date,
+      project_end: date,
+      project_start: date,
+    });
+  });
+
+  it.each([
+    { flag: 'Y', isMultiyear: true },
+    { flag: 'N', isMultiyear: false },
+    { flag: null, isMultiyear: null },
+    { flag: undefined, isMultiyear: null },
+    { flag: '', isMultiyear: null },
+    { flag: 'n/a', isMultiyear: null },
+    { flag: 'Yes', isMultiyear: null },
+    { flag: '1', isMultiyear: null },
+  ])('reads the multi-year flag $flag as $isMultiyear', ({ flag, isMultiyear }) => {
+    expect(mapped({ multiyear_award_flag: flag }).is_multiyear).toBe(isMultiyear);
+  });
+
+  it.each([
+    { flag: 'N', isMultiyear: false, what: 'an award marked N' },
+    { flag: null, isMultiyear: null, what: 'an award that is not marked' },
+  ])('never takes $what for a multi-year one by its five-year budget period', (example) => {
+    expect(
+      mapped({
+        budget_end: '2030-09-29T00:00:00',
+        budget_start: '2025-09-30T00:00:00',
+        multiyear_award_flag: example.flag,
+      }),
+    ).toMatchObject({
+      budget_end: '2030-09-29',
+      budget_start: '2025-09-30',
+      is_multiyear: example.isMultiyear,
+    });
+  });
+
+  it('never takes the mark off an award for a budget period of one year', () => {
+    expect(
+      mapped({
+        budget_end: '2025-08-31T00:00:00',
+        budget_start: '2024-09-01T00:00:00',
+        multiyear_award_flag: 'Y',
+      }).is_multiyear,
+    ).toBe(true);
+  });
+
+  it.each([
+    { what: 'a code and a name', code: '30', name: 'Independent Hospitals' },
+    // The code is never worked out from the name.
+    { what: 'a name alone', code: null, name: 'Independent Hospitals' },
+    { what: 'a code alone', code: 'FP', name: null },
+    // The filter finds rows by these words too, so they are kept as published.
+    { what: 'a word for no name', code: null, name: 'Unavailable' },
+    { what: 'a word for no name beside a code', code: '10', name: 'N/A' },
+    { what: 'a code in no table', code: 'ZZ', name: 'NA' },
+  ])('keeps an organization type with $what as it is', ({ code, name }) => {
+    expect(mapped({ organization_type: { code, name } })).toMatchObject({
+      org_type_code: code,
+      org_type_name: name,
+    });
   });
 
   it('keeps a funder that has no name or no amount', () => {
@@ -258,8 +336,15 @@ describe('include_fields', () => {
   });
 
   it('asks a read that will be totalled for titles, but for no other text and nobody by name', () => {
-    expect(AWARD_ROW_FIELDS).toHaveLength(21);
-    expect(AWARD_ROW_FIELDS).toContain('ProjectTitle');
+    expect(AWARD_ROW_FIELDS).toHaveLength(24);
+    expect(AWARD_ROW_FIELDS).toEqual(
+      expect.arrayContaining([
+        'BudgetStart',
+        'MultiyearAwardFlag',
+        'OrganizationType',
+        'ProjectTitle',
+      ]),
+    );
     for (const field of [
       'AbstractText',
       'PhrText',
@@ -299,6 +384,8 @@ describe('staged columns', () => {
       ['study_section_name', 'VARCHAR', true],
       ['org_name', 'VARCHAR', true],
       ['org_ipf_code', 'VARCHAR', true],
+      ['org_type_code', 'VARCHAR', true],
+      ['org_type_name', 'VARCHAR', true],
       ['org_department', 'VARCHAR', true],
       ['org_city', 'VARCHAR', true],
       ['org_state', 'VARCHAR', true],
@@ -307,9 +394,11 @@ describe('staged columns', () => {
       ['award_amount', 'DOUBLE', true],
       ['direct_cost', 'DOUBLE', true],
       ['indirect_cost', 'DOUBLE', true],
+      ['is_multiyear', 'BOOLEAN', true],
       ['is_active', 'BOOLEAN', true],
       ['project_start', 'DATE', true],
       ['project_end', 'DATE', true],
+      ['budget_start', 'DATE', true],
       ['budget_end', 'DATE', true],
     ]);
   });

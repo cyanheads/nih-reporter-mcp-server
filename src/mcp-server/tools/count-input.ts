@@ -51,7 +51,7 @@ export function countInput(opts: {
         ),
 
     /**
-     * The count to use. A cut one is logged and counted, and comes back as `clamped` for the tool to report.
+     * The count to use. A cut one is logged and counted, and is the one entry of `clamped`, which the tool reports.
      *
      * @param operatorCap - A lower cap that is known only once the server runs.
      */
@@ -60,9 +60,9 @@ export function countInput(opts: {
       ctx: Context,
       tool: string,
       operatorCap = cap,
-    ): { clamped: Clamped | null; value: number } {
+    ): { clamped: Clamped[]; value: number } {
       const applied = Math.min(cap, operatorCap);
-      if (value <= applied) return { value, clamped: null };
+      if (value <= applied) return { value, clamped: [] };
       ctx.log.info('Count above its cap served at the cap', {
         tool,
         input: name,
@@ -70,7 +70,7 @@ export function countInput(opts: {
         applied,
       });
       countClamp(tool, name);
-      return { value: applied, clamped: { input: name, requested: value, applied } };
+      return { value: applied, clamped: [{ input: name, requested: value, applied }] };
     },
   };
 }

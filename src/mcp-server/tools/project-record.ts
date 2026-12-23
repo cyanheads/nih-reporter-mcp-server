@@ -9,6 +9,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { SPENDING_CATEGORY_BY_ID } from '@/data/spending-categories.js';
 import {
+  type AwardRow,
   cleanText,
   dateOnly,
   includeFields,
@@ -63,6 +64,8 @@ export const projectRowSchema = z
         state: award.org_state,
         country: award.org_country,
         ipf_code: award.org_ipf_code,
+        type_code: award.org_type_code,
+        type_name: award.org_type_name,
         uei: z
           .string()
           .nullable()
@@ -88,9 +91,11 @@ export const projectRowSchema = z
     award_type: award.award_type,
     funding_mechanism: award.funding_mechanism,
     award_amount: award.award_amount,
+    is_multiyear: award.is_multiyear,
     is_active: award.is_active,
     project_start: award.project_start,
     project_end: award.project_end,
+    budget_start: award.budget_start,
     budget_end: award.budget_end,
     opportunity_number: award.opportunity_number,
     study_section: z
@@ -206,12 +211,6 @@ export const projectRecordSchema = projectRowSchema
       .string()
       .nullable()
       .describe('Date of the notice of award (YYYY-MM-DD), or null when none is recorded.'),
-    budget_start: z
-      .string()
-      .nullable()
-      .describe(
-        'First day of the budget period this award pays for (YYYY-MM-DD), or null when none is recorded.',
-      ),
     congressional_district: award.congressional_district,
     assistance_listing: z
       .string()
@@ -236,12 +235,15 @@ export const PROJECT_ROW_FIELDS = includeFields([
   'award_amount',
   'award_type',
   'budget_end',
+  'budget_start',
   'core_project_num',
   'full_study_section',
   'funding_mechanism',
   'is_active',
+  'multiyear_award_flag',
   'opportunity_number',
   'organization',
+  'organization_type',
   'principal_investigators',
   'project_detail_url',
   'project_end_date',
@@ -265,7 +267,6 @@ export const PROJECT_RECORD_FIELDS: readonly string[] = [
   ...includeFields([
     'agency_ic_fundings',
     'award_notice_date',
-    'budget_start',
     'cfda_code',
     'cong_dist',
     'date_added',
@@ -291,15 +292,7 @@ export function toProjectRow(row: UpstreamProject): ProjectRow {
       profile_id: person.profile_id ?? null,
       is_contact: person.is_contact_pi ?? null,
     })),
-    organization: nullIfEmpty({
-      name: awardRow.org_name,
-      department: awardRow.org_department,
-      city: awardRow.org_city,
-      state: awardRow.org_state,
-      country: awardRow.org_country,
-      ipf_code: awardRow.org_ipf_code,
-      uei: cleanText(row.organization?.primary_uei),
-    }),
+    organization: organizationOf(row, awardRow),
     agency_code: awardRow.agency_code,
     administering_ic: nullIfEmpty({
       code: awardRow.administering_ic_code,
@@ -310,9 +303,11 @@ export function toProjectRow(row: UpstreamProject): ProjectRow {
     award_type: awardRow.award_type,
     funding_mechanism: awardRow.funding_mechanism,
     award_amount: awardRow.award_amount,
+    is_multiyear: awardRow.is_multiyear,
     is_active: awardRow.is_active,
     project_start: awardRow.project_start,
     project_end: awardRow.project_end,
+    budget_start: awardRow.budget_start,
     budget_end: awardRow.budget_end,
     opportunity_number: awardRow.opportunity_number,
     study_section: nullIfEmpty({
@@ -345,7 +340,6 @@ export function toProjectRecord(row: UpstreamProject): ProjectRecord {
       total_cost: funder.total_cost ?? null,
     })),
     award_notice_date: dateOnly(row.award_notice_date),
-    budget_start: dateOnly(row.budget_start),
     congressional_district: cleanText(row.cong_dist),
     assistance_listing: cleanText(row.cfda_code),
     date_added: dateOnly(row.date_added),
@@ -363,6 +357,27 @@ function mapList<From, To>(
 /** The source sends an object of nulls where it has nothing to say. */
 function nullIfEmpty<T extends object>(value: T): T | null {
   return Object.values(value).some((part) => part !== null) ? value : null;
+}
+
+/** Null for a row that names no organization, although the source gives some of those a type, such as `Unavailable`. */
+function organizationOf(row: UpstreamProject, awardRow: AwardRow): ProjectRow['organization'] {
+  const held = nullIfEmpty({
+    name: awardRow.org_name,
+    department: awardRow.org_department,
+    city: awardRow.org_city,
+    state: awardRow.org_state,
+    country: awardRow.org_country,
+    ipf_code: awardRow.org_ipf_code,
+    uei: cleanText(row.organization?.primary_uei),
+  });
+  if (held === null) return null;
+  const { uei, ...organization } = held;
+  return {
+    ...organization,
+    type_code: awardRow.org_type_code,
+    type_name: awardRow.org_type_name,
+    uei,
+  };
 }
 
 /**
@@ -399,7 +414,7 @@ export function renderProjectRecord(record: ProjectRecord): string[] {
     ...headLines(record),
     `- **Direct cost:** ${usd(record.direct_cost)} · **Indirect cost:** ${usd(record.indirect_cost)}`,
     `- **Funders:** ${list(record.funding_ics, renderFunder)}`,
-    `- **Award notice:** ${inline(record.award_notice_date)} · **Budget start:** ${inline(record.budget_start)} · **Added to RePORTER:** ${inline(record.date_added)}`,
+    `- **Award notice:** ${inline(record.award_notice_date)} · **Added to RePORTER:** ${inline(record.date_added)}`,
     `- **Congressional district:** ${inline(record.congressional_district)} · **Assistance listing:** ${inline(record.assistance_listing)}`,
     `- **Preferred terms:** ${list(record.preferred_terms, inline)}`,
     ...bodyLines(record, NOT_REPORTED),
@@ -413,14 +428,14 @@ function headLines(row: ProjectRow): string[] {
     `### ${row.title === null ? `Title ${NOT_REPORTED}` : inline(row.title)}`,
     '',
     `- **Award number:** ${inline(row.project_num)} · **Core project number:** ${inline(row.core_project_num)} · **appl_id:** ${row.appl_id} · **Subproject id:** ${inline(row.subproject_id)}`,
-    `- **Fiscal year:** ${row.fiscal_year} · **Award amount:** ${usd(row.award_amount)} · **Active:** ${yesNo(row.is_active)}`,
+    `- **Fiscal year:** ${row.fiscal_year} · **Award amount:** ${usd(row.award_amount)} · **Multiyear award:** ${yesNo(row.is_multiyear)} · **Active:** ${yesNo(row.is_active)}`,
     `- **Activity code:** ${inline(row.activity_code)} · **Award type:** ${inline(row.award_type)} · **Funding mechanism:** ${inline(row.funding_mechanism)}`,
     `- **Investigators:** ${list(row.investigators, renderInvestigator)}`,
     org === null
       ? `- **Organization:** ${NOT_REPORTED}`
-      : `- **Organization:** ${inline(org.name)} · **Department:** ${inline(org.department)} · **City:** ${inline(org.city)} · **State:** ${inline(org.state)} · **Country:** ${inline(org.country)} · **IPF code:** ${inline(org.ipf_code)} · **UEI:** ${inline(org.uei)}`,
+      : `- **Organization:** ${inline(org.name)} · **Department:** ${inline(org.department)} · **City:** ${inline(org.city)} · **State:** ${inline(org.state)} · **Country:** ${inline(org.country)} · **IPF code:** ${inline(org.ipf_code)} · **Type code:** ${inline(org.type_code)} · **Type name:** ${inline(org.type_name)} · **UEI:** ${inline(org.uei)}`,
     `- **Agency:** ${inline(row.agency_code)} · **Administering IC:** ${ic === null ? NOT_REPORTED : `${inline(ic.abbreviation)} (code ${inline(ic.code)}, name ${inline(ic.name)})`}`,
-    `- **Project start:** ${inline(row.project_start)} · **Project end:** ${inline(row.project_end)} · **Budget end:** ${inline(row.budget_end)}`,
+    `- **Project start:** ${inline(row.project_start)} · **Project end:** ${inline(row.project_end)} · **Budget start:** ${inline(row.budget_start)} · **Budget end:** ${inline(row.budget_end)}`,
     `- **Opportunity number:** ${inline(row.opportunity_number)} · **Study section:** ${section === null ? NOT_REPORTED : `${inline(section.code)} (name ${inline(section.name)})`}`,
     `- **RePORTER page:** ${row.url === null ? NOT_REPORTED : markdownLink('project details', row.url)}`,
   ];

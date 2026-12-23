@@ -1,7 +1,8 @@
 /**
  * @fileoverview Turns the codes and names a caller gives into the values NIH RePORTER takes. The source drops
  * a value it doesn't know without a word, and no published table is complete, so a value found in no table is
- * looked up at the source: one that has awards is used and reported, and one that has none is refused.
+ * looked up at the source: one that has awards is used and reported, and one that has none is refused. A grant
+ * number without its activity code is looked up too, since several grants can share it.
  * @module services/codes/code-resolver
  */
 
@@ -21,14 +22,16 @@ import {
 } from '@/data/spending-categories.js';
 import { US_STATES } from '@/data/us-states.js';
 import type { codeResolutionSchema } from '@/mcp-server/tools/input-notes.js';
+import { anyOf } from '@/mcp-server/tools/markdown-text.js';
 import {
   NO_FILTERS,
   type ProjectFilters,
-  toCoreNumbers,
+  readGrantNumbers,
   toCriteria,
 } from '@/mcp-server/tools/project-filters.js';
 import type { CallBudget } from '@/services/reporter/call-budget.js';
 import { getReporterService } from '@/services/reporter/reporter-service.js';
+import { findGrants } from './find-grants.js';
 
 /** The most values one call may look up at the source, since each costs a paced request. */
 export const MAX_CHECKED_VALUES = 5;
@@ -146,7 +149,7 @@ const PANEL_CODE = /^(Z[A-Z]{2}\d(?= )|[A-Z0-9]+(?=[-(]\S*$))/;
 
 /**
  * What the bracket that ends a study section's name starts with: `[ZRG1-EMNR-W(10)B]` is `ZRG1`. The bracket is
- * found first, because one pattern for the whole takes time by the square of a length nobody limits.
+ * found first, which keeps the cost in line with the length.
  */
 function bracketedCode(text: string): string | undefined {
   const open = text.lastIndexOf('[');
@@ -326,6 +329,72 @@ function tooManyUnlisted(values: readonly { filter: CodedFilter; value: string }
   );
 }
 
+function ambiguousIdentifier(
+  values: readonly { grants: readonly string[]; note: string | undefined; value: string }[],
+): McpError {
+  const sentences = values.map(({ grants, note, value }) =>
+    [
+      `project_nums "${value}" could be any of ${grants.length} grants: ${anyOf.format(grants)}.`,
+      note,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  );
+  return validationError(sentences.join(' '), {
+    reason: 'ambiguous_identifier',
+    ambiguous: values.map(({ grants, value }) => ({ input: 'project_nums', value, grants })),
+  });
+}
+
+/**
+ * Settles what is sent for each grant number. One without its activity code is sent as the grant found under it,
+ * or as it is when there is none: it matches nothing, and dropping it could leave a search with no filter.
+ *
+ * @throws {McpError} `ambiguous_identifier` naming every number that several grants share, or whatever the
+ *   service throws when the lookup fails.
+ */
+async function resolveGrantNumbers(
+  given: ReturnType<typeof readGrantNumbers>,
+  call: CallBudget,
+): Promise<CodeResolution[]> {
+  const found = await findGrants(
+    given.flatMap(({ grant }) => (grant.kind === 'short' ? grant.number : [])),
+    call,
+  );
+  const read = given.map(({ grant, value }) => {
+    const { note, projectNum, type } = grant;
+    /** A type digit means one award, even where the year that would say which is missing. */
+    const namesOneAward = projectNum !== null || type !== null;
+    return grant.kind === 'short'
+      ? {
+          grants: found.get(grant.number) ?? [],
+          isShort: true,
+          namesOneAward,
+          note,
+          number: grant.number,
+          value,
+        }
+      : { grants: [grant.core], isShort: false, namesOneAward, note, number: grant.core, value };
+  });
+  const shared = read.filter(({ grants }) => grants.length > 1);
+  if (shared.length > 0) throw ambiguousIdentifier(shared);
+
+  return read.map(({ grants: [core], isShort, namesOneAward, note, number, value }) => {
+    const notes = [
+      isShort && `RePORTER holds ${core ? 'one' : 'no'} grant under ${number}.`,
+      note,
+      core && namesOneAward && 'Covers every year of the grant.',
+    ].filter(Boolean);
+    return {
+      input: 'project_nums',
+      value,
+      sent_as: core ?? number,
+      status: isShort && core ? 'unlisted_confirmed' : 'normalized',
+      note: notes.join(' ') || null,
+    };
+  });
+}
+
 /** Asks the source for one award under a value alone, in any year. A value it answers with a 400 has none. */
 async function hasAwards(
   filter: CodedFilter,
@@ -379,14 +448,14 @@ function readCodes(filters: ProjectFilters): ReadableValue[] {
  *
  * @param filters - Already through `validateFilters`.
  * @throws {McpError} `ambiguous_code`, `unknown_code` listing every refused value, `too_many_unlisted_codes`,
- *   `invalid_identifier`, or whatever the service throws when a lookup fails.
+ *   `invalid_identifier`, `ambiguous_identifier`, or whatever the service throws when a lookup fails.
  */
 export async function resolveCodes(
   filters: ProjectFilters,
   call: CallBudget,
 ): Promise<{ codeResolution: CodeResolution[]; filters: ProjectFilters }> {
   const coded = readCodes(filters);
-  const grants = toCoreNumbers(filters.project_nums ?? []);
+  const grants = readGrantNumbers(filters.project_nums ?? []);
 
   /** Keyed by what is sent, so that two spellings of one code cost one request. */
   const unlisted = new Map(
@@ -403,12 +472,15 @@ export async function resolveCodes(
     }
   }
   if (refused.length > 0) throw unknownCode(refused);
+  const sentGrants = await resolveGrantNumbers(grants, call);
 
   const resolved: ProjectFilters = { ...filters };
   for (const [filter, values] of Map.groupBy(coded, (entry) => entry.filter)) {
     resolved[filter] = [...new Set(values.map(({ sentAs }) => sentAs))];
   }
-  if (grants.length > 0) resolved.project_nums = [...new Set(grants.map(({ core }) => core))];
+  if (sentGrants.length > 0) {
+    resolved.project_nums = [...new Set(sentGrants.map(({ sent_as }) => sent_as))];
+  }
 
   const codeResolution: CodeResolution[] = [
     ...coded
@@ -420,19 +492,7 @@ export async function resolveCodes(
         status: kind === 'unlisted' ? ('unlisted_confirmed' as const) : ('normalized' as const),
         note: note ?? null,
       })),
-    ...grants
-      .filter(({ core, value }) => core !== value)
-      .map(({ core, value }) => ({
-        input: 'project_nums',
-        value,
-        sent_as: core,
-        status: 'normalized' as const,
-        // A number that only lost its hyphens, spaces, or case already named the whole grant.
-        note:
-          value.replace(/[\s-]/g, '').toUpperCase() === core
-            ? null
-            : 'Covers every year of the grant.',
-      })),
+    ...sentGrants.filter(({ note, sent_as, value }) => note !== null || sent_as !== value),
   ];
   return { filters: resolved, codeResolution };
 }

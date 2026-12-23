@@ -46,6 +46,9 @@ const FULL_TOTALS: FundingTotals = {
   first_fiscal_year: 1998,
   last_fiscal_year: 2024,
   median_award_amount: 234_567.5,
+  multiyear_award_amount: 3_456_789,
+  multiyear_award_years: 5,
+  multiyear_unknown_award_years: 13,
   projects: 29,
   subprojects_counted: 7,
   total_award_amount: 12_345_678,
@@ -59,6 +62,8 @@ const group = (key: string | null, overrides: Partial<FundingGroup> = {}): Fundi
   key,
   label: null,
   median_award_amount: 100,
+  multiyear_award_amount: null,
+  multiyear_award_years: 0,
   projects: 1,
   total_award_amount: 100,
   ...overrides,
@@ -78,7 +83,7 @@ describe('totals schema', () => {
     expect(fundingTotalsSchema.parse(EMPTY_TOTALS)).toEqual(EMPTY_TOTALS);
   });
 
-  it('takes null for the figures a set can lack, and never for a count', () => {
+  it('takes null for the figures a set can lack, and for no count but that of multi-year awards', () => {
     const nullable = Object.keys(FULL_TOTALS).filter(
       (figure) => fundingTotalsSchema.safeParse({ ...FULL_TOTALS, [figure]: null }).success,
     );
@@ -87,6 +92,8 @@ describe('totals schema', () => {
       'first_fiscal_year',
       'last_fiscal_year',
       'median_award_amount',
+      'multiyear_award_amount',
+      'multiyear_award_years',
       'total_award_amount',
     ]);
   });
@@ -102,6 +109,12 @@ describe('breakdown schema', () => {
     const [breakdown] = aggregateAwards([FULL_ROW, EMPTY_ROW], [dimension]).breakdowns;
     const output = limitBreakdown(breakdown as Breakdown, 25);
     expect(breakdownSchema.parse(output)).toEqual(output);
+  });
+
+  it.each(Object.keys(group('R01')))('requires %s of a group', (figure) => {
+    const { [figure as keyof FundingGroup]: _dropped, ...rest } = group('R01');
+    const output = { ...limitBreakdown(breakdownOf('activity_code'), 5), groups: [rest] };
+    expect(breakdownSchema.safeParse(output).success).toBe(false);
   });
 
   it('refuses a dimension it does not know', () => {
@@ -130,6 +143,8 @@ const AWARD_COLUMNS = [
   { name: 'study_section_name', nullable: true, mistyped: 1 },
   { name: 'org_name', nullable: true, mistyped: 1 },
   { name: 'org_ipf_code', nullable: true, mistyped: 9_900_077 },
+  { name: 'org_type_code', nullable: true, mistyped: 20 },
+  { name: 'org_type_name', nullable: true, mistyped: 1 },
   { name: 'org_department', nullable: true, mistyped: 1 },
   { name: 'org_city', nullable: true, mistyped: 1 },
   { name: 'org_state', nullable: true, mistyped: 1 },
@@ -138,9 +153,11 @@ const AWARD_COLUMNS = [
   { name: 'award_amount', nullable: true, mistyped: '1234567' },
   { name: 'direct_cost', nullable: true, mistyped: '800001' },
   { name: 'indirect_cost', nullable: true, mistyped: '434566' },
+  { name: 'is_multiyear', nullable: true, mistyped: 'N' },
   { name: 'is_active', nullable: true, mistyped: 'true' },
   { name: 'project_start', nullable: true, mistyped: 20_110_402 },
   { name: 'project_end', nullable: true, mistyped: 20_260_330 },
+  { name: 'budget_start', nullable: true, mistyped: 20_230_401 },
   { name: 'budget_end', nullable: true, mistyped: 20_240_331 },
 ] as const;
 
@@ -169,7 +186,8 @@ describe('award row schema', () => {
 });
 
 describe('limitBreakdown', () => {
-  const byCode = breakdownOf('activity_code', group('R01'), group('R21'), group('P30'));
+  const MULTIYEAR = { multiyear_award_amount: 40, multiyear_award_years: 1 };
+  const byCode = breakdownOf('activity_code', group('R01', MULTIYEAR), group('R21'), group('P30'));
   const byYear = breakdownOf('fiscal_year', group('2021'), group('2022'), group('2023'));
   const keys = (output: BreakdownOutput) => output.groups.map(({ key }) => key);
 
@@ -179,7 +197,7 @@ describe('limitBreakdown', () => {
       counts_overlap: false,
       dimension: 'activity_code',
       group_count: 3,
-      groups: [group('R01'), group('R21')],
+      groups: [group('R01', MULTIYEAR), group('R21')],
       shown: 2,
     });
   });
@@ -222,18 +240,30 @@ describe('renderTotals', () => {
       'Active award-years': '11',
       'Award-years': '41, of which subprojects counted in place of a parent award: 7',
       'Award-years without a published amount': '3',
+      'Award-years with no multiyear flag': '13',
       'Fiscal years': 'first 1998, last 2024',
       'Median amount per award-year': '$234,567.50',
+      'Multiyear award amount': '$3,456,789',
+      'Multiyear award-years': '5',
       Projects: '29',
       'Total award amount': '$12,345,678',
     });
   });
 
-  it('says of an empty set that its money and years are not reported, never $0', () => {
+  it('says of an empty set that its money, years, and multi-year awards are not reported, never $0', () => {
     const text = textOf(renderTotals(EMPTY_TOTALS));
-    expect(countOf(text, 'not reported')).toBe(5);
+    expect(countOf(text, 'not reported')).toBe(7);
     expect(text).not.toContain('$');
     expect(text).not.toMatch(/null|undefined|NaN/);
+  });
+
+  it('tells no multi-year award from an unknown number of them', () => {
+    const countIn = (multiyear_award_years: number | null) =>
+      labelledValues(textOf(renderTotals({ ...FULL_TOTALS, multiyear_award_years })))[
+        'Multiyear award-years'
+      ];
+    expect(countIn(0)).toBe('0');
+    expect(countIn(null)).toBe('not reported');
   });
 });
 
@@ -249,6 +279,8 @@ describe('renderBreakdown', () => {
         key: 'NCI',
         label: 'National Cancer Institute',
         median_award_amount: 234_567.5,
+        multiyear_award_amount: 3_456_789,
+        multiyear_award_years: 5,
         projects: 29,
         total_award_amount: 12_345_678,
       },
@@ -258,6 +290,8 @@ describe('renderBreakdown', () => {
         key: null,
         label: null,
         median_award_amount: null,
+        multiyear_award_amount: null,
+        multiyear_award_years: null,
         projects: 13,
         total_award_amount: null,
       },
@@ -268,8 +302,18 @@ describe('renderBreakdown', () => {
   it('carries every field of every group, nulls included', () => {
     const lines = renderBreakdown(FULL_BREAKDOWN);
     const [header, rule, first, second] = lines.filter((line) => line.startsWith('|'));
-    expect(cellsOf(header ?? '')).toHaveLength(7);
-    expect(rule).toMatch(/^\|(?: -+ \|){7}$/);
+    expect(cellsOf(header ?? '')).toEqual([
+      'Key',
+      'Label',
+      'Award-years',
+      'Projects',
+      'Without amount',
+      'Total amount',
+      'Median amount',
+      'Multiyear award-years',
+      'Multiyear amount',
+    ]);
+    expect(rule).toMatch(/^\|(?: -+ \|){9}$/);
     expect(cellsOf(first ?? '')).toEqual([
       'NCI',
       'National Cancer Institute',
@@ -278,6 +322,8 @@ describe('renderBreakdown', () => {
       '3',
       '$12,345,678',
       '$234,567.50',
+      '5',
+      '$3,456,789',
     ]);
     // NIH left out the funder. That the group has no name is no gap in its data.
     expect(cellsOf(second ?? '')).toEqual([
@@ -286,6 +332,8 @@ describe('renderBreakdown', () => {
       '17',
       '13',
       '17',
+      'not reported',
+      'not reported',
       'not reported',
       'not reported',
     ]);
@@ -314,7 +362,17 @@ describe('renderBreakdown', () => {
     );
     const rows = lines.filter((line) => line.startsWith('|'));
     expect(rows).toHaveLength(3);
-    expect(cellsOf(rows[2] ?? '')).toEqual([inert, inert, '1', '1', '0', '$100', '$100']);
+    expect(cellsOf(rows[2] ?? '')).toEqual([
+      inert,
+      inert,
+      '1',
+      '1',
+      '0',
+      '$100',
+      '$100',
+      '0',
+      'not reported',
+    ]);
   });
 
   it.each(LINE_BREAKS)('keeps its row on one line over a $name', ({ char }) => {
@@ -322,14 +380,14 @@ describe('renderBreakdown', () => {
     const lines = renderBreakdown(
       limitBreakdown(breakdownOf('organization', group('1', { label })), 25),
     );
-    expect(lines).toContain('| 1 | one \\| two | 1 | 1 | 0 | $100 | $100 |');
+    expect(lines).toContain('| 1 | one \\| two | 1 | 1 | 0 | $100 | $100 | 0 | not reported |');
   });
 });
 
 describe('renderAwardRows', () => {
   it('carries every column of every row under its name', () => {
     const [header = '', rule = '', full = '', empty = ''] = renderAwardRows([FULL_ROW, EMPTY_ROW]);
-    expect(rule).toMatch(/^\|(?: -+ \|){30}$/);
+    expect(rule).toMatch(/^\|(?: -+ \|){34}$/);
     const names = cellsOf(header);
     expect(Object.fromEntries(cellsOf(full).map((text, index) => [names[index], text]))).toEqual({
       activity_code: 'P30',
@@ -340,6 +398,7 @@ describe('renderAwardRows', () => {
       award_amount: '$1,234,567',
       award_type: '5',
       budget_end: '2024-03-31',
+      budget_start: '2023-04-01',
       congressional_district: 'ME-01',
       core_project_num: 'P30AG900077',
       direct_cost: '$800,001',
@@ -347,6 +406,7 @@ describe('renderAwardRows', () => {
       funding_mechanism: 'Research Centers',
       indirect_cost: '$434,566',
       is_active: 'true',
+      is_multiyear: 'false',
       opportunity_number: 'PAR-00-077',
       org_city: 'GULLHAVEN',
       org_country: 'UNITED STATES',
@@ -354,6 +414,8 @@ describe('renderAwardRows', () => {
       org_ipf_code: '9900077',
       org_name: 'WESTERMOOR MARINE INSTITUTE',
       org_state: 'ME',
+      org_type_code: '20',
+      org_type_name: 'Research Institutes',
       project_end: '2026-03-30',
       project_key: 'P30AG900077',
       project_num: '5P30AG900077-12',
@@ -364,7 +426,7 @@ describe('renderAwardRows', () => {
       title: 'Tidal memory in invented molluscs',
     });
     // Three columns are never null: the id, the key made from it, and the year.
-    expect(cellsOf(empty)).toHaveLength(30);
+    expect(cellsOf(empty)).toHaveLength(34);
     expect(cellsOf(empty).filter((text) => text !== 'not reported')).toEqual([
       '10990078',
       '10990078',
@@ -388,9 +450,9 @@ describe('renderAwardRows', () => {
     const lines = renderAwardRows([text]);
     expect(lines).toHaveLength(4);
     const cells = cellsOf(lines[2] ?? '');
-    expect(cells).toHaveLength(30);
-    // Every column but the id, the year, the three costs, and the flag holds text.
-    expect(cells.filter((value) => value === inert)).toHaveLength(24);
+    expect(cells).toHaveLength(34);
+    // Every column but the id, the year, the three costs, and the two flags holds text.
+    expect(cells.filter((value) => value === inert)).toHaveLength(27);
   });
 
   it('writes no table at all without rows', () => {

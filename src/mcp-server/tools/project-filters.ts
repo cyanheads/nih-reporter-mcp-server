@@ -9,8 +9,10 @@ import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { AwardRow } from '@/services/funding/award-row.js';
 import type { ProjectCriteria } from '@/services/reporter/types.js';
 import type { appliedFiltersSchema, unmatchedValuesSchema } from './input-notes.js';
+import { MAX_PROFILE_ID } from './investigator-name.js';
 import { blankAsUnset, listWithDefault, optionalList, optionalText } from './optional-input.js';
-import { parseProjectId } from './project-id.js';
+import { exactSpellings, nameFinder } from './organization-names.js';
+import { type GrantId, parseProjectId } from './project-id.js';
 import { toSearchText } from './search-text.js';
 
 /** The largest amount the source accepts. */
@@ -37,7 +39,7 @@ const awardAmount = z.number().int().min(0).max(MAX_AWARD_AMOUNT).optional();
 /** The inputs, to spread into a tool's input object. */
 export const projectFilterShape = {
   text: optionalText(
-    'Words to look for in titles, abstracts, and indexed terms. Double quotes make a phrase, and a word with punctuation inside it, such as COVID-19, is read as one.',
+    "Words to look for in titles, abstracts, and indexed terms. Double quotes make a phrase, and a word with punctuation inside it, such as COVID-19, is read as one. Accents and a final 's have to match: Guillain-Barré misses about half of what Guillain-Barre finds, and Parkinson's doesn't find Parkinson.",
   ),
   text_operator: blankAsUnset(z.enum(['and', 'or', 'advanced']).default('and')).describe(
     'How the words in text combine: and needs all of them, or needs any, and advanced reads AND, OR, NOT, and parentheses written in text, with AND between words side by side.',
@@ -105,13 +107,21 @@ export const projectFilterShape = {
   project_nums: optionalList(z.string(), {
     max: 50,
     description:
-      'Grants by number, each matched across all its years even when an award number for one year is given. Contracts are not accepted.',
-    itemDescription: 'Core project number or award number, such as R01CA240638.',
+      'Grants by number, as RePORTER or a paper writes it, each matched across all its years even when an award number for one year is given. Contracts are not accepted.',
+    itemDescription:
+      'Grant number, such as R01CA240638 or 5R01CA240638-03. CA240638, without the activity code, works when only one grant has it.',
+  }),
+  pi_profile_ids: optionalList(z.number().int().min(1).max(MAX_PROFILE_ID), {
+    max: 50,
+    description:
+      'Principal investigators by profile id, which tells namesakes apart. Matches awards that name any of them. Amounts are whole awards, since RePORTER publishes no share per person.',
+    itemDescription:
+      'The profile_id of an investigator on a nihreporter_search_projects row, or of a nihreporter_get_pi_portfolio candidate.',
   }),
   org_names: optionalList(z.string(), {
     max: 25,
     description:
-      'Organizations under the names RePORTER files them by, which can differ from the ones they use. One distinctive word finds the most.',
+      'Organizations under the names RePORTER files them by, which can differ from the ones they use. One distinctive word finds the most. A full name can match other institutions too: Washington University also finds the University of Washington, unless org_match is exact.',
     itemDescription: 'Organization name, or words of it.',
   }),
   org_match: blankAsUnset(z.enum(['contains', 'exact']).default('contains')).describe(
@@ -188,27 +198,31 @@ const UNLISTED_FILTERS = [
   'org_countries',
   'opportunity_numbers',
   'project_nums',
+  'pi_profile_ids',
 ] as const satisfies readonly (keyof ProjectFilters)[];
 
 /** One value that no row of a complete set carries. */
 export type UnmatchedValue = NonNullable<z.infer<typeof unmatchedValuesSchema>>[number];
 
 /**
- * Maps each grant number to its core number.
+ * Reads each grant number. One without its activity code is a `short` id, which only a lookup can settle.
  *
  * @throws {McpError} `invalid_identifier` naming every value that isn't a grant number.
  */
-export function toCoreNumbers(projectNums: readonly string[]): { core: string; value: string }[] {
-  const grants: { core: string; value: string }[] = [];
+export function readGrantNumbers(
+  projectNums: readonly string[],
+): { grant: GrantId; value: string }[] {
+  const grants: { grant: GrantId; value: string }[] = [];
   const rejected: string[] = [];
   for (const value of projectNums) {
     const project = parseProjectId(value);
-    if (project?.kind === 'grant') grants.push({ value, core: project.core });
-    else rejected.push(value);
+    if (project?.kind === 'grant' || project?.kind === 'short') {
+      grants.push({ value, grant: project });
+    } else rejected.push(value);
   }
   if (rejected.length > 0) {
     throw validationError(
-      `project_nums takes grant numbers only, and these are not: ${rejected.map((value) => `"${value}"`).join(', ')}.`,
+      `Each entry of project_nums has to be one grant number, and these are not: ${rejected.map((value) => `"${value}"`).join(', ')}.`,
       { reason: 'invalid_identifier', rejected },
     );
   }
@@ -226,7 +240,7 @@ function badRange(message: string) {
 /**
  * Checks what can be judged without asking NIH. Call it before `resolveCodes`.
  *
- * @param hasOtherFilter - The tool narrows the search by an input of its own, such as an investigator.
+ * @param hasOtherFilter - The tool narrows the search by an input of its own, such as an investigator's name.
  * @throws {McpError} `no_filters`, `invalid_text`, `conflicting_filters`, `invalid_range`, or
  *   `invalid_identifier`.
  */
@@ -265,7 +279,7 @@ export function validateFilters(filters: ProjectFilters, hasOtherFilter = false)
     }
   }
 
-  toCoreNumbers(filters.project_nums ?? []);
+  readGrantNumbers(filters.project_nums ?? []);
 }
 
 /**
@@ -291,6 +305,7 @@ export function toCriteria(filters: ProjectFilters): ProjectCriteria {
     org_names,
     org_states,
     organization_types,
+    pi_profile_ids,
     project_nums,
     spending_categories,
     study_sections,
@@ -323,8 +338,11 @@ export function toCriteria(filters: ProjectFilters): ProjectCriteria {
       full_study_sections: study_sections.map((srg_code) => ({ srg_code })),
     }),
     ...(project_nums?.length && { project_nums }),
+    ...(pi_profile_ids?.length && { pi_profile_ids }),
     ...(org_names?.length &&
-      (filters.org_match === 'exact' ? { org_names_exact_match: org_names } : { org_names })),
+      (filters.org_match === 'exact'
+        ? { org_names_exact_match: org_names.flatMap(exactSpellings) }
+        : { org_names })),
     ...(org_states?.length && { org_states }),
     ...(org_countries?.length && { org_countries }),
     ...(organization_types?.length && { organization_type: organization_types }),
@@ -366,6 +384,7 @@ export function appliedFilters(filters: ProjectFilters): AppliedFilter[] {
       match_all_categories: filters.match_all_categories ? ['true'] : [],
       study_sections: filters.study_sections,
       project_nums: filters.project_nums,
+      pi_profile_ids: filters.pi_profile_ids,
       org_names,
       org_match: org_names?.length ? [filters.org_match] : [],
       org_states: filters.org_states,
@@ -384,32 +403,24 @@ export function appliedFilters(filters: ProjectFilters): AppliedFilter[] {
   );
 }
 
-/** The words of an organization name as the source splits it: at spaces only, so `&` is one, and so is `A&M`. */
-function wordsOf(name: string): string[] {
-  return name.toUpperCase().split(/\s+/);
-}
-
 /**
  * Lists the values that no row carries, for the filters that have no table to be checked against. The source
  * drops such a value in silence.
  *
- * @param filters - Resolved, so that `project_nums` holds core numbers.
+ * @param filters - Resolved, so that `project_nums` holds core numbers, and a number without its activity code
+ *   only where no grant was found under it.
  * @param rows - Every row of the set, or null when some are missing.
- * @returns Null when there are values to check and rows are missing.
+ * @param profileIds - Every investigator id those rows name, or null when it isn't known. Rows don't hold them.
+ * @returns Null when there are values to check and something to check them against is missing.
  */
 export function unmatchedValues(
   filters: ProjectFilters,
-  rows: readonly AwardRow[],
-): UnmatchedValue[];
-export function unmatchedValues(
-  filters: ProjectFilters,
   rows: readonly AwardRow[] | null,
-): UnmatchedValue[] | null;
-export function unmatchedValues(
-  filters: ProjectFilters,
-  rows: readonly AwardRow[] | null,
+  profileIds: ReadonlySet<number> | null = null,
 ): UnmatchedValue[] | null {
-  if (rows === null) return UNLISTED_FILTERS.some((filter) => filters[filter]?.length) ? null : [];
+  const given = UNLISTED_FILTERS.filter((filter) => filters[filter]?.length);
+  if (given.length === 0) return [];
+  if (rows === null || (filters.pi_profile_ids?.length && profileIds === null)) return null;
 
   const valuesOf = (read: (row: AwardRow) => string | null) =>
     [...new Set(rows.map(read))].filter((value) => value !== null);
@@ -417,24 +428,21 @@ export function unmatchedValues(
     const held = new Set(valuesOf(read).map((value) => value.toUpperCase()));
     return (value: string) => held.has(value.toUpperCase());
   };
-  /** Every word of the value starts a word of the name, in any order. */
-  const containedIn = (read: (row: AwardRow) => string | null) => {
-    const names = valuesOf(read).map(wordsOf);
-    return (value: string) =>
-      names.some((name) =>
-        wordsOf(value).every((wanted) => name.some((word) => word.startsWith(wanted))),
-      );
-  };
-
-  const orgName = (row: AwardRow) => row.org_name;
+  /** By the whole number, or by what follows its activity code. */
+  const grants = new Set(
+    valuesOf((row) => row.core_project_num).flatMap((core) => [core, core.slice(3)]),
+  );
+  const organizations = valuesOf((row) => row.org_name);
   const isHeld = {
-    org_names: filters.org_match === 'exact' ? equalTo(orgName) : containedIn(orgName),
+    org_names: (value: string) => organizations.some(nameFinder(value, filters.org_match)),
     org_countries: equalTo((row) => row.org_country),
     opportunity_numbers: equalTo((row) => row.opportunity_number),
-    project_nums: equalTo((row) => row.core_project_num),
+    project_nums: (value: string) => grants.has(value),
+    pi_profile_ids: (value: string) => profileIds?.has(Number(value)) ?? false,
   };
-  return UNLISTED_FILTERS.flatMap((filter) =>
+  return given.flatMap((filter) =>
     (filters[filter] ?? [])
+      .map(String)
       .filter((value) => !isHeld[filter](value))
       .map((value) => ({ filter, value })),
   );

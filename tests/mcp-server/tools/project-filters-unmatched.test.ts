@@ -1,6 +1,6 @@
 /**
- * @fileoverview Which organizations, countries, opportunity numbers, and grant numbers no award carries. The
- * source drops such a value in silence, so these rules have to be the source's own.
+ * @fileoverview Which organizations, countries, opportunity numbers, grant numbers, and investigators no award
+ * carries. The source drops such a value in silence, so these rules have to be the source's own.
  * @module tests/mcp-server/tools/project-filters-unmatched.test
  */
 
@@ -20,7 +20,7 @@ const at = (org_name: string | null): Partial<UpstreamProject> => ({ organizatio
 
 /** Whether a row of the organization `filed` is found by `asked`. */
 const finds = (asked: string, filed: string, org_match: 'contains' | 'exact' = 'contains') =>
-  unmatched({ org_names: [asked], org_match }, at(filed)).length === 0;
+  unmatched({ org_names: [asked], org_match }, at(filed))?.length === 0;
 
 describe('org_names by words', () => {
   it.each([
@@ -58,8 +58,11 @@ describe('org_names by words', () => {
 });
 
 describe('org_names as whole names', () => {
-  it('ignores case and nothing else', () => {
+  it('ignores case and repeated spaces, and nothing else', () => {
     expect(finds('Westermoor College', 'WESTERMOOR COLLEGE', 'exact')).toBe(true);
+    expect(finds('WESTERMOOR COLLEGE', 'WESTERMOOR  COLLEGE', 'exact')).toBe(true);
+    expect(finds('WESTERMOOR  COLLEGE', 'WESTERMOOR  COLLEGE', 'exact')).toBe(true);
+    expect(finds('WESTERMOORCOLLEGE', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
     expect(finds('WESTERMOOR', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
     expect(finds('COLLEGE WESTERMOOR', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
   });
@@ -88,6 +91,51 @@ describe('the other filters without a table', () => {
     expect(unmatched({ project_nums: ['R01CA900001', 'R01CA900002', 'R01CA90000'] }, row)).toEqual([
       { filter: 'project_nums', value: 'R01CA900002' },
       { filter: 'project_nums', value: 'R01CA90000' },
+    ]);
+  });
+});
+
+describe('a grant number without its activity code', () => {
+  const row = { core_project_num: 'R01CA900001', project_num: '5R01CA900001-03' };
+
+  it('is named when no row is of a grant with that number', () => {
+    expect(unmatched({ project_nums: ['CA900009', 'R01CA900001'] }, row)).toEqual([
+      { filter: 'project_nums', value: 'CA900009' },
+    ]);
+    expect(unmatched({ project_nums: ['CA900009'] })).toEqual([
+      { filter: 'project_nums', value: 'CA900009' },
+    ]);
+  });
+
+  it('is not named when a row is, which NIH can have added since the lookup', () => {
+    expect(unmatched({ project_nums: ['CA900001'] }, row)).toEqual([]);
+  });
+
+  it('is never found in a part of a number', () => {
+    expect(unmatched({ project_nums: ['A900001', '900001', 'CA90000'] }, row)).toHaveLength(3);
+  });
+});
+
+describe('profile ids', () => {
+  const row = { core_project_num: 'R01CA900001', organization: { org_name: 'WESTERMOOR COLLEGE' } };
+  const check = (input: FilterInput, ids: ReadonlySet<number> | null) =>
+    unmatchedValues(filtersFrom(input), [award(row)], ids);
+
+  it('are looked for among the ids the rows name', () => {
+    const input = { pi_profile_ids: [701, 702, 7010] };
+    expect(check(input, new Set([701, 703]))).toEqual([
+      { filter: 'pi_profile_ids', value: '702' },
+      { filter: 'pi_profile_ids', value: '7010' },
+    ]);
+    expect(check(input, new Set([701, 702, 7010]))).toEqual([]);
+    expect(check(input, new Set())).toHaveLength(3);
+  });
+
+  it('leave everything unchecked when it is not known whom the rows name', () => {
+    expect(check({ pi_profile_ids: [701], org_names: ['GULLHAVEN'] }, null)).toBeNull();
+    // Without an id to look for, the rows are enough.
+    expect(check({ org_names: ['GULLHAVEN'] }, null)).toEqual([
+      { filter: 'org_names', value: 'GULLHAVEN' },
     ]);
   });
 });
@@ -134,6 +182,7 @@ describe('a set of rows', () => {
   it('says nothing about names while rows are missing, and is empty when there are none to check', () => {
     expect(unmatchedValues(filtersFrom({ org_names: ['WESTERMOOR'] }), null)).toBeNull();
     expect(unmatchedValues(filtersFrom({ project_nums: ['R01CA900001'] }), null)).toBeNull();
+    expect(unmatchedValues(filtersFrom({ pi_profile_ids: [701] }), null)).toBeNull();
     expect(unmatchedValues(filtersFrom({ agencies: ['NCI'] }), null)).toEqual([]);
   });
 

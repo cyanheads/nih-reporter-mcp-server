@@ -22,7 +22,7 @@ const { analyze: tool } = buildFundingTools();
 const SPLIT =
   'Split it by fiscal_years, or by institute in agencies when a year is still too large or active_only is set, which excludes fiscal_years. Call nihreporter_analyze_funding once per slice with fact_limit 0 so that every slice is staged, starting without a canvas_id and passing the one it returns to each later call. The split is complete when staged.rows equals the matched_rows in this error.';
 const NO_CANVAS =
-  'This deployment can total at most 5,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.';
+  'This deployment can total at most 15,000 rows at once. Narrow fiscal_years, agencies, or activity_codes until each nihreporter_analyze_funding call fits, and report each result separately.';
 
 const FY2024 = { fiscal_years: [2024] };
 const offsets = () => nih.requests.map(({ body }) => body.offset);
@@ -111,15 +111,15 @@ describe('with a canvas', () => {
 describe('without a canvas', () => {
   const off = buildFundingTools({ canvasEnabled: false });
 
-  it('a cohort of 5,000 rows is totalled, and nothing is said about staging', async () => {
+  it('a cohort of 15,000 rows is totalled, and nothing is said about staging', async () => {
     setCanvas(undefined);
-    nih.projects(fundedRows(1001, 5000, 10));
+    nih.projects(fundedRows(1001, 15_000, 10));
     const answer = await analyze(FY2024, { tools: off });
     expect(answer).toMatchObject({
-      cohort: { complete: true, read_rows: 5000 },
+      cohort: { complete: true, read_rows: 15_000 },
       guidance: null,
       staged: null,
-      totals: { award_years: 5000, total_award_amount: 50_000 },
+      totals: { award_years: 15_000, total_award_amount: 150_000 },
     });
     expect(answer.notice).toBeUndefined();
   });
@@ -127,20 +127,20 @@ describe('without a canvas', () => {
   it.each([
     { name: 'where the deployment has it turned off', tools: off },
     { name: 'where it was turned on and did not come up', tools: buildFundingTools() },
-  ])('a cohort of 5,001 rows is refused after one page, $name', async ({ tools }) => {
+  ])('a cohort of 15,001 rows is refused after one page, $name', async ({ tools }) => {
     setCanvas(undefined);
-    nih.projects(fundedRows(1001, 5001, 10));
+    nih.projects(fundedRows(1001, 15_001, 10));
     const error = await failureOf(tools.analyze, FY2024);
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
       data: {
-        matched_rows: 5001,
-        reachable: 5000,
+        matched_rows: 15_001,
+        reachable: 15_000,
         reason: 'cohort_too_large',
         recovery: { hint: NO_CANVAS },
       },
     });
-    expect(error.text).toContain('5001');
+    expect(error.text).toContain('15001');
     expect(error.text).toContain(NO_CANVAS);
     expect(error.text).not.toMatch(/canvas_id|staged|dataframe/);
     expect(offsets()).toEqual([0]);

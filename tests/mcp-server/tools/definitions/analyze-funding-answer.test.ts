@@ -172,6 +172,9 @@ describe('the union of cohorts', () => {
       first_fiscal_year: 2023,
       last_fiscal_year: 2024,
       median_award_amount: 30,
+      multiyear_award_amount: null,
+      multiyear_award_years: 0,
+      multiyear_unknown_award_years: 0,
       projects: 4,
       subprojects_counted: 0,
       total_award_amount: 150,
@@ -213,6 +216,253 @@ describe('the union of cohorts', () => {
       total_award_amount: 6020,
     });
   });
+});
+
+describe('multi-year awards and organization types on a canvas', () => {
+  const typed = (code: string | null, name: string | null) => ({
+    organization_type: { code, is_other: false, name },
+  });
+  const FY2025 = [
+    fundedRow(1001, 2_500_000, {
+      ...typed('10', 'SCHOOLS OF MEDICINE'),
+      agency_ic_fundings: [paidBy('NCI', 2_000_000), paidBy('NIA', 500_000)],
+      budget_end: '2030-09-29T00:00:00',
+      budget_start: '2025-09-30T00:00:00',
+      fiscal_year: 2025,
+      multiyear_award_flag: 'Y',
+    }),
+    fundedRow(1002, 600_000, {
+      ...typed('10', 'UNIVERSITY-WIDE'),
+      budget_start: null,
+      fiscal_year: 2025,
+      multiyear_award_flag: 'N',
+    }),
+    fundedRow(1003, null, {
+      ...typed('NP', 'Unavailable'),
+      fiscal_year: 2025,
+      multiyear_award_flag: 'Y',
+    }),
+  ];
+  const FY2005 = [
+    fundedRow(2001, 70_000, {
+      ...typed(null, 'Independent Hospitals'),
+      fiscal_year: 2005,
+      multiyear_award_flag: null,
+    }),
+    fundedRow(2002, 8_000, {
+      fiscal_year: 2005,
+      multiyear_award_flag: null,
+      organization_type: null,
+    }),
+  ];
+  const GROUPS = { group_by: ['fiscal_year' as const, 'organization_type' as const] };
+
+  /** Each group as its key, label, total, and the count and worth of its multi-year awards. */
+  const figuresIn = (breakdowns: Analysis['breakdowns']) =>
+    breakdowns.map(({ groups }) =>
+      groups.map((group) => [
+        group.key,
+        group.label,
+        group.total_award_amount,
+        group.multiyear_award_years,
+        group.multiyear_award_amount,
+      ]),
+    );
+
+  const stageBoth = async () => {
+    nih.projects(servedBy({ 2005: FY2005, 2025: FY2025 }));
+    const first = await analyze({ fact_limit: 0, fiscal_years: [2025], ...GROUPS });
+    const canvas_id = canvasOf(first);
+    const second = await analyze({ canvas_id, fiscal_years: [2005], ...GROUPS });
+    return { canvas_id, first, second };
+  };
+
+  it('are totalled for each cohort by itself and for all of them together', async () => {
+    const { first, second } = await stageBoth();
+    expect(first.totals).toMatchObject({
+      median_award_amount: 1_550_000,
+      multiyear_award_amount: 2_500_000,
+      multiyear_award_years: 2,
+      multiyear_unknown_award_years: 0,
+      total_award_amount: 3_100_000,
+    });
+    expect(figuresIn(first.breakdowns)).toEqual([
+      [['2025', null, 3_100_000, 2, 2_500_000]],
+      [
+        ['10', 'Higher education', 3_100_000, 1, 2_500_000],
+        ['NP', 'Other nonprofits', null, 1, null],
+      ],
+    ]);
+
+    expect(second.totals).toMatchObject({
+      multiyear_award_amount: null,
+      multiyear_award_years: null,
+      multiyear_unknown_award_years: 2,
+      total_award_amount: 78_000,
+    });
+    expect(figuresIn(second.breakdowns)).toEqual([
+      [['2005', null, 78_000, null, null]],
+      [[null, null, 78_000, null, null]],
+    ]);
+
+    // The first cohort comes back from the canvas here, not from NIH.
+    expect(second.staged?.combined_totals).toMatchObject({
+      award_years: 5,
+      multiyear_award_amount: 2_500_000,
+      multiyear_award_years: 2,
+      multiyear_unknown_award_years: 2,
+      total_award_amount: 3_178_000,
+    });
+    expect(figuresIn(second.staged?.combined_breakdowns ?? [])).toEqual([
+      [
+        ['2005', null, 78_000, null, null],
+        ['2025', null, 3_100_000, 2, 2_500_000],
+      ],
+      [
+        ['10', 'Higher education', 3_100_000, 1, 2_500_000],
+        [null, null, 78_000, null, null],
+        ['NP', 'Other nonprofits', null, 1, null],
+      ],
+    ]);
+  });
+
+  it('give a cohort read back from the canvas the figures and rows it had', async () => {
+    const { canvas_id, first } = await stageBoth();
+    const asked = nih.requests.length;
+    const input = { fact_limit: 500, fiscal_years: [2025], ...GROUPS };
+    const again = await analyze({ canvas_id, ...input });
+    expect(nih.requests).toHaveLength(asked);
+    expect({ breakdowns: again.breakdowns, totals: again.totals }).toEqual({
+      breakdowns: first.breakdowns,
+      totals: first.totals,
+    });
+    // And the rows are those of a cohort that never went near a canvas.
+    expect(again.award_years).toEqual((await analyze(input)).award_years);
+    expect(
+      again.award_years.map((row) => [
+        row.org_type_code,
+        row.org_type_name,
+        row.is_multiyear,
+        row.budget_start,
+        row.budget_end,
+      ]),
+    ).toEqual([
+      ['10', 'SCHOOLS OF MEDICINE', true, '2025-09-30', '2030-09-29'],
+      ['10', 'UNIVERSITY-WIDE', false, null, '2024-11-30'],
+      ['NP', 'Unavailable', true, '2023-12-01', '2024-11-30'],
+    ]);
+  });
+
+  it('can be queried in SQL, nulls included', async () => {
+    const { canvas_id } = await stageBoth();
+    expect(
+      await rowsOf(
+        canvas_id,
+        'SELECT appl_id, org_type_code, org_type_name, is_multiyear, budget_start FROM award_years ORDER BY appl_id',
+      ),
+    ).toEqual([
+      {
+        appl_id: 1001,
+        budget_start: '2025-09-30',
+        is_multiyear: true,
+        org_type_code: '10',
+        org_type_name: 'SCHOOLS OF MEDICINE',
+      },
+      {
+        appl_id: 1002,
+        budget_start: null,
+        is_multiyear: false,
+        org_type_code: '10',
+        org_type_name: 'UNIVERSITY-WIDE',
+      },
+      {
+        appl_id: 1003,
+        budget_start: '2023-12-01',
+        is_multiyear: true,
+        org_type_code: 'NP',
+        org_type_name: 'Unavailable',
+      },
+      {
+        appl_id: 2001,
+        budget_start: '2023-12-01',
+        is_multiyear: null,
+        org_type_code: null,
+        org_type_name: 'Independent Hospitals',
+      },
+      {
+        appl_id: 2002,
+        budget_start: '2023-12-01',
+        is_multiyear: null,
+        org_type_code: null,
+        org_type_name: null,
+      },
+    ]);
+    // Spread over the years it pays for, which takes both ends of the budget period.
+    expect(
+      await rowsOf(
+        canvas_id,
+        "SELECT ROUND(award_amount / (DATEDIFF('day', budget_start, budget_end) + 1) * 365) AS a_year FROM award_years WHERE is_multiyear AND award_amount IS NOT NULL",
+      ),
+    ).toEqual([{ a_year: 499_726 }]);
+  });
+
+  it('give each funder of a multi-year award its own part', async () => {
+    nih.projects(FY2025);
+    const { breakdowns } = await analyze({ fiscal_years: [2025], group_by: ['funding_ic'] });
+    expect(figuresIn(breakdowns)).toEqual([
+      [
+        ['NCI', 'National Cancer Institute', 2_600_000, 2, 2_000_000],
+        ['NIA', 'National Institute on Aging', 500_000, 1, 500_000],
+      ],
+    ]);
+  });
+});
+
+describe('an organization type an answer returned', () => {
+  /** Types as RePORTER publishes them: a doubled space, a school typed in by hand, words for no name, no code. */
+  const PUBLISHED = [
+    { code: '10', name: 'COLLEGE OF  SOCIAL AND BEHAVIORAL SCIENCES' },
+    { code: '10', name: 'UNIVERSITY OF THE TIDES' },
+    { code: '20', name: 'Research Institutes' },
+    { code: '10', name: 'SCHOOLS OF PODIATRY' },
+    { code: null, name: 'Independent Hospitals' },
+    { code: 'NP', name: 'N/A' },
+    { code: null, name: 'Unavailable' },
+  ];
+  const ROWS = PUBLISHED.map(({ code, name }, index) =>
+    fundedRow(1001 + index, 10, { organization_type: { code, is_other: true, name } }),
+  );
+
+  /** Finds rows by the whole code or name, in any case, with the spaces as they are on file. */
+  const answerByType = () =>
+    nih.projects((request) => {
+      const { organization_type: wanted } = request.body.criteria as {
+        organization_type?: string[];
+      };
+      const held = ({ organization_type: type }: SourceProject) =>
+        wanted === undefined ||
+        wanted.some((value) =>
+          [type?.code, type?.name].some((part) => part?.toUpperCase() === value.toUpperCase()),
+        );
+      return pageOf(ROWS.filter(held), request);
+    });
+
+  it.each(ROWS.map(({ appl_id, organization_type }) => ({ appl_id, ...organization_type })))(
+    'finds the award it came from when it is sent back: $code, $name',
+    async ({ appl_id }) => {
+      answerByType();
+      const { award_years } = await analyze(FY2024);
+      const row = award_years.find((listed) => listed.appl_id === appl_id);
+      for (const type of [row?.org_type_code, row?.org_type_name]) {
+        if (!type) continue;
+        const found = await analyze({ ...FY2024, organization_types: [type] });
+        expect(
+          found.award_years.map((listed) => listed.appl_id),
+          type,
+        ).toContain(appl_id);
+      }
+    },
+  );
 });
 
 describe('breakdowns', () => {
@@ -406,6 +656,9 @@ describe('a cohort with nothing to add up', () => {
       first_fiscal_year: null,
       last_fiscal_year: null,
       median_award_amount: null,
+      multiyear_award_amount: null,
+      multiyear_award_years: null,
+      multiyear_unknown_award_years: 0,
       projects: 0,
       subprojects_counted: 0,
       total_award_amount: null,
@@ -477,7 +730,10 @@ describe('the text beside the structure', () => {
   it('carries every value of a full answer', async () => {
     nih.projects(
       servedBy({
-        2023: [centerRow(2001, 900_001, { fiscal_year: 2023 }), fundedRow(3001, 50_003)],
+        2023: [
+          centerRow(2001, 900_001, { fiscal_year: 2023, multiyear_award_flag: 'Y' }),
+          fundedRow(3001, 50_003, { multiyear_award_flag: null }),
+        ],
         tides: [subprojectRow(2002, 300_007), subprojectRow(2003, null), fundedRow(3002, 7011)],
       }),
     );

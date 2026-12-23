@@ -10,9 +10,9 @@ import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setCanvas } from '@/services/canvas-accessor.js';
 import { getReporterService } from '@/services/reporter/reporter-service.js';
-import { fundedRows } from '../../../fixtures/funded-rows.js';
+import { fundedRow, fundedRows } from '../../../fixtures/funded-rows.js';
 import { openCall } from '../../../helpers/calls.js';
-import { spendCall, startCanvas, stopClock, useCanvas } from '../../../helpers/canvas.js';
+import { spendCall, stopClock, useCanvas } from '../../../helpers/canvas.js';
 import { pageOf, useFakeNih } from '../../../helpers/fake-nih.js';
 import {
   analyze,
@@ -43,6 +43,11 @@ const BY_INPUT = [
     reason: 'invalid_identifier',
     code: ValidationError,
     input: { project_nums: ['HHSN261201500003I'] },
+  },
+  {
+    reason: 'ambiguous_identifier',
+    code: ValidationError,
+    input: { project_nums: ['CA001001'] },
   },
   { reason: 'conflicting_filters', code: ValidationError, input: { active_only: true, ...FY2024 } },
   { reason: 'invalid_text', code: ValidationError, input: { text: 'tidal NOT marsh' } },
@@ -114,10 +119,14 @@ describe.each(MODES)('$mode', ({ canvasEnabled, clampLimits }) => {
 
   beforeEach(() => {
     if (!canvasEnabled) setCanvas(undefined);
-    nih.projects((request) =>
+    nih.projects((request) => {
+      const { agencies, project_nums } = request.body.criteria;
       // Codes that no table lists have no award either.
-      pageOf(request.body.criteria.agencies ? [] : fundedRows(1001, 12, 10), request),
-    );
+      if (agencies) return pageOf([], request);
+      const rows = fundedRows(1001, 12, 10);
+      if (project_nums) rows.push(fundedRow(1013, 10, { core_project_num: 'K99CA001001' }));
+      return pageOf(rows, request);
+    });
   });
 
   toolContractSuite(tools.analyze, {
@@ -169,15 +178,30 @@ describe.each(MODES)('$mode', ({ canvasEnabled, clampLimits }) => {
 
   it('declares each reason it can end in, and the canvas ones only beside a canvas', () => {
     const always = [...BY_INPUT, ...BY_UPSTREAM].map(({ reason }) => reason);
-    const canvasOnly = [
-      'canvas_busy',
-      'canvas_full',
-      'canvas_not_found',
-      'canvas_capacity_exhausted',
-    ];
+    const canvasOnly = ['canvas_busy', 'canvas_full', 'canvas_not_found'];
     expect(tools.analyze.errors?.map(({ reason }) => reason).toSorted()).toEqual(
       [...always, 'cohort_too_large', ...(canvasEnabled ? canvasOnly : [])].toSorted(),
     );
+  });
+
+  it.each([
+    {
+      reason: 'invalid_identifier',
+      input: { project_nums: ['R01CA900001 R01CA900002'] },
+      recovery:
+        'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+    },
+    {
+      reason: 'ambiguous_identifier',
+      input: { project_nums: ['CA001001'] },
+      recovery:
+        'Put the grant you mean in its place, or every grant this error lists, and call nihreporter_analyze_funding again. nihreporter_get_project with the short number shows what each one is.',
+    },
+  ])('says the way out of $reason', async ({ input, reason, recovery }) => {
+    const { data, message, text } = await failureOf(tools.analyze, input);
+    expect(data).toMatchObject({ reason, recovery: { hint: recovery } });
+    expect(text).toContain(message);
+    expect(text).toContain(recovery);
   });
 
   it('serves or refuses a count above its cap', async () => {
@@ -207,23 +231,5 @@ describe.each(CLAMP_MODES)('canvas errors while $mode', ({ clampLimits }) => {
         reason: 'canvas_not_found',
       },
     ],
-  });
-
-  describe('when no canvas is to be had', () => {
-    beforeEach(() => {
-      startCanvas({ maxCanvasesPerTenant: 0 });
-      nih.projects(fundedRows(1001, 5001, 10));
-    });
-    toolContractSuite(tool, {
-      success: [],
-      errors: [
-        {
-          code: RateLimited,
-          input: FY2024,
-          name: 'canvas_capacity_exhausted',
-          reason: 'canvas_capacity_exhausted',
-        },
-      ],
-    });
   });
 });

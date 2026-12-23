@@ -45,6 +45,25 @@ export const fundingTotalsSchema = z.object({
     .describe(
       'Median published amount per award-year, not per project, in nominal US dollars, or null when there is none.',
     ),
+  multiyear_award_years: z
+    .number()
+    .int()
+    .nullable()
+    .describe(
+      'Counted award-years that RePORTER flags as multi-year awards, whose one amount pays for the whole budget period and is booked in one fiscal year. Null when it flags none of the counted award-years either way, so 0 means that those it does flag are not. Some awards paid for several years carry no such flag.',
+    ),
+  multiyear_award_amount: z
+    .number()
+    .nullable()
+    .describe(
+      'Part of total_award_amount from those multi-year awards, in nominal US dollars, or null when none of them has a published amount.',
+    ),
+  multiyear_unknown_award_years: z
+    .number()
+    .int()
+    .describe(
+      "Counted award-years that RePORTER flags neither as multi-year awards nor as others, such as those before FY2010 and NIH's intramural projects.",
+    ),
   active_award_years: z
     .number()
     .int()
@@ -101,6 +120,19 @@ export const fundingGroupSchema = z
       .nullable()
       .describe(
         "Median of the group's published amounts per award-year in nominal US dollars, or null when it has none.",
+      ),
+    multiyear_award_years: z
+      .number()
+      .int()
+      .nullable()
+      .describe(
+        'Award-years in the group that RePORTER flags as multi-year awards, or null when it flags none of the group either way.',
+      ),
+    multiyear_award_amount: z
+      .number()
+      .nullable()
+      .describe(
+        "Part of the group's total_award_amount from those multi-year awards, in nominal US dollars, or null when none of them has a published amount. By funding_ic it is what that funder paid.",
       ),
   })
   .describe('One group of award-years.') satisfies z.ZodType<FundingGroup>;
@@ -173,6 +205,9 @@ export function renderTotals(totals: FundingTotals): string[] {
     `- **Total award amount:** ${usd(totals.total_award_amount)}`,
     `- **Award-years without a published amount:** ${totals.award_years_without_amount}`,
     `- **Median amount per award-year:** ${usd(totals.median_award_amount)}`,
+    `- **Multiyear award-years:** ${totals.multiyear_award_years ?? NOT_REPORTED}`,
+    `- **Multiyear award amount:** ${usd(totals.multiyear_award_amount)}`,
+    `- **Award-years with no multiyear flag:** ${totals.multiyear_unknown_award_years}`,
     `- **Active award-years:** ${totals.active_award_years}`,
     `- **Active award amount:** ${usd(totals.active_award_amount)}`,
     '',
@@ -197,6 +232,8 @@ export function renderBreakdown(breakdown: BreakdownOutput): string[] {
         'Without amount',
         'Total amount',
         'Median amount',
+        'Multiyear award-years',
+        'Multiyear amount',
       ],
       groups.map((group) => [
         cell(group.key),
@@ -206,6 +243,8 @@ export function renderBreakdown(breakdown: BreakdownOutput): string[] {
         String(group.award_years_without_amount),
         usd(group.total_award_amount),
         usd(group.median_award_amount),
+        String(group.multiyear_award_years ?? NOT_REPORTED),
+        usd(group.multiyear_award_amount),
       ]),
     ),
   ];

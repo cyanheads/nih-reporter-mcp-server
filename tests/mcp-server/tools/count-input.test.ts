@@ -53,7 +53,7 @@ describe('a count above its cap', () => {
       const { logged, taken } = take(requested);
       expect(taken).toEqual({
         value: 500,
-        clamped: { input: 'row_limit', requested, applied: 500 },
+        clamped: [{ input: 'row_limit', requested, applied: 500 }],
       });
       expect(logged).toHaveLength(1);
       expect(logged[0]).toMatchObject({
@@ -75,7 +75,7 @@ describe('a count above its cap', () => {
 
 describe('a count within its cap', () => {
   it.each([1, 25, 500])('is served as asked, without a word: %d', (requested) => {
-    expect(take(requested)).toEqual({ logged: [], taken: { value: requested, clamped: null } });
+    expect(take(requested)).toEqual({ logged: [], taken: { value: requested, clamped: [] } });
   });
 });
 
@@ -95,7 +95,7 @@ describe('a count that may be zero', () => {
     expect(schema.safeParse(-1).success).toBe(false);
     expect(sample.apply(0, createMockContext(), 'nihreporter_search_projects')).toEqual({
       value: 0,
-      clamped: null,
+      clamped: [],
     });
   });
 

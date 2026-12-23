@@ -151,7 +151,21 @@ export const AWARD_YEAR_COLUMNS = [
     type: 'VARCHAR',
     nullable: true,
     description:
-      "NIH's id for the organization, which stays the same when the name is written differently, or null when it has none, as with NIH's own laboratories.",
+      "NIH's id for the organization, which stays the same when the name is written differently, or null when it has none, as with NIH's own laboratories. One name can have several ids: a second campus has its own, and contracts can be filed under a negative one.",
+  },
+  {
+    name: 'org_type_code',
+    type: 'VARCHAR',
+    nullable: true,
+    description:
+      "Kind of organization: 10 higher education, 20 research institutes, 30 independent hospitals, NP other nonprofits, or FP for-profits. Null when RePORTER gives no code, as for NIH's own laboratories, organizations outside the US, and many contracts, university contracts included.",
+  },
+  {
+    name: 'org_type_name',
+    type: 'VARCHAR',
+    nullable: true,
+    description:
+      "Type as RePORTER words it on this award, such as SCHOOLS OF MEDICINE, or null when none is recorded. It can differ between one organization's awards, comes without a code on some, and reads Unavailable, N/A, or NA where RePORTER has no name. A search for NA finds nothing.",
   },
   {
     name: 'org_department',
@@ -192,7 +206,7 @@ export const AWARD_YEAR_COLUMNS = [
     type: 'DOUBLE',
     nullable: true,
     description:
-      'Total awarded for this fiscal year in nominal US dollars, or null when NIH published no amount, which is not the same as zero.',
+      'Total awarded for this fiscal year in nominal US dollars, or null when NIH published no amount, which is not the same as zero. On a multi-year award it pays for the whole budget period.',
   },
   {
     name: 'direct_cost',
@@ -206,6 +220,13 @@ export const AWARD_YEAR_COLUMNS = [
     type: 'DOUBLE',
     nullable: true,
     description: 'Indirect cost in nominal US dollars, or null when NIH published none.',
+  },
+  {
+    name: 'is_multiyear',
+    type: 'BOOLEAN',
+    nullable: true,
+    description:
+      "True when RePORTER flags a multi-year award: award_amount pays for the whole period from budget_start to budget_end and is booked in this one fiscal year. False is RePORTER's N, which some awards paid for several years carry too. Null when it says neither, as before FY2010, on NIH's intramural projects, and on ACF awards.",
   },
   {
     name: 'is_active',
@@ -226,6 +247,13 @@ export const AWARD_YEAR_COLUMNS = [
     nullable: true,
     description:
       'Last day of the whole project as now planned (YYYY-MM-DD), or null when none is recorded.',
+  },
+  {
+    name: 'budget_start',
+    type: 'DATE',
+    nullable: true,
+    description:
+      'First day of the budget period this award pays for (YYYY-MM-DD), or null when none is recorded.',
   },
   {
     name: 'budget_end',
@@ -347,6 +375,7 @@ export const AWARD_ROW_FIELDS = includeFields([
   'award_amount',
   'award_type',
   'budget_end',
+  'budget_start',
   'cong_dist',
   'core_project_num',
   'direct_cost_amt',
@@ -354,8 +383,10 @@ export const AWARD_ROW_FIELDS = includeFields([
   'funding_mechanism',
   'indirect_cost_amt',
   'is_active',
+  'multiyear_award_flag',
   'opportunity_number',
   'organization',
+  'organization_type',
   'project_end_date',
   'project_num',
   'project_start_date',
@@ -398,6 +429,15 @@ export function dateOnly(value: string | null | undefined): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * The source's `Y` or `N`. Any other value is unknown, and never worked out from the budget period: some awards
+ * run for years on money for one, and some flagged ones were cut short.
+ */
+function readFlag(flag: string | null | undefined): boolean | null {
+  if (flag === 'Y') return true;
+  return flag === 'N' ? false : null;
+}
+
 const GRANT_CORE = /^[A-Z][A-Z0-9]{2}[A-Z]{2}\d{6}$/;
 
 /** Maps one NIH row, read with {@link AWARD_ROW_FIELDS}. A field the request left out is null. */
@@ -429,6 +469,8 @@ export function toAwardRow(row: UpstreamProject): AwardRow {
     study_section_name: cleanText(row.full_study_section?.name),
     org_name: cleanText(organization?.org_name),
     org_ipf_code: cleanText(organization?.org_ipf_code),
+    org_type_code: cleanText(row.organization_type?.code),
+    org_type_name: cleanText(row.organization_type?.name),
     org_department: cleanText(organization?.dept_type),
     org_city: cleanText(organization?.org_city),
     org_state: cleanText(organization?.org_state),
@@ -437,9 +479,11 @@ export function toAwardRow(row: UpstreamProject): AwardRow {
     award_amount: row.award_amount ?? null,
     direct_cost: row.direct_cost_amt ?? null,
     indirect_cost: row.indirect_cost_amt ?? null,
+    is_multiyear: readFlag(row.multiyear_award_flag),
     is_active: row.is_active ?? null,
     project_start: dateOnly(row.project_start_date),
     project_end: dateOnly(row.project_end_date),
+    budget_start: dateOnly(row.budget_start),
     budget_end: dateOnly(row.budget_end),
     funders: (row.agency_ic_fundings ?? []).map((funder) => ({
       ic: cleanText(funder.abbreviation),

@@ -40,6 +40,8 @@ export const UpstreamProjectSchema = z.object({
   funding_mechanism: text,
   indirect_cost_amt: number,
   is_active: z.boolean().nullish(),
+  /** `Y` or `N`. */
+  multiyear_award_flag: text,
   opportunity_number: text,
   organization: z
     .object({
@@ -52,6 +54,7 @@ export const UpstreamProjectSchema = z.object({
       primary_uei: text,
     })
     .nullish(),
+  organization_type: z.object({ code: text, name: text }).nullish(),
   phr_text: text,
   pref_terms: text,
   principal_investigators: z.array(UpstreamInvestigatorSchema).nullish(),

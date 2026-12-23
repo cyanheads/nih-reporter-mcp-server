@@ -4,7 +4,8 @@
  * @module tests/mcp-server/tools/optional-input.test
  */
 
-import { z } from '@cyanheads/mcp-ts-core';
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
 import {
   blankAsUnset,
@@ -12,11 +13,29 @@ import {
   optionalList,
   optionalText,
 } from '@/mcp-server/tools/optional-input.js';
+import { cpuStopwatch } from '../../helpers/cpu.js';
 
 const inputSchemaOf = (schema: z.ZodType) => {
   const { $schema: _, ...advertised } = z.toJSONSchema(schema, { io: 'input' });
   return advertised;
 };
+
+/** What a handler gets for `value`, with what the framework repairs when a parse fails. */
+async function received(schema: z.ZodType, value: unknown): Promise<unknown> {
+  let taken: unknown;
+  const probe = tool('test_probe', {
+    description: 'Keeps the argument it is given.',
+    input: z.object({ value: schema }),
+    output: z.object({ ok: z.boolean().describe('Always true.') }),
+    handler(input) {
+      taken = input.value;
+      return { ok: true };
+    },
+  });
+  const { structuredContent } = await runToolContract(probe, { value } as never);
+  expect(structuredContent).toEqual({ ok: true });
+  return taken;
+}
 
 const BLANKS = [undefined, null, '', '   ', '\n\t'];
 
@@ -67,12 +86,52 @@ describe('optionalText', () => {
   });
 
   it.each([
+    ['Sjo\u0308gren', 'Sj\u00f6gren'],
+    ['Mun\u0303oz', 'Mu\u00f1oz'],
+    ['Guillain-Barre\u0301', 'Guillain-Barr\u00e9'],
+    ['a\u0323\u0302', '\u1ead'],
+    // The same two accents, typed in the other order.
+    ['a\u0302\u0323', '\u1ead'],
+    // This pair has no composed form.
+    ['x\u030c', 'x\u030c'],
+    ['Sj\u00f6gren', 'Sj\u00f6gren'],
+    ['Sjogren', 'Sjogren'],
+  ])('joins the accents of %j to their letters: %j', (value, composed) => {
+    expect(text.parse(value)).toBe(composed);
+    expect(codes.parse([value])).toEqual([composed]);
+  });
+
+  it('joins accents around a letter that carries more of them than any language writes', () => {
+    const pile = '\u0323\u0301'.repeat(16);
+    expect(text.parse(`Sjo\u0308gren z${pile} Mun\u0303oz`)).toBe(
+      `Sj\u00f6gren z${pile} Mu\u00f1oz`,
+    );
+    // Thirty is within the limit, and puts every dot below before the first acute.
+    expect(text.parse(`z${'\u0301\u0323'.repeat(15)}`)).toBe(
+      `\u1e93${'\u0323'.repeat(14)}${'\u0301'.repeat(15)}`,
+    );
+  });
+
+  // Measured as processor time, which other work on the machine doesn't add to.
+  it.each([
+    { name: 'one letter under all of them', value: `a${'\u0301\u0323'.repeat(40_000)}` },
+    {
+      name: 'as many as are joined on each letter',
+      value: `a${'\u0301\u0323'.repeat(15)}`.repeat(2581),
+    },
+  ])('joins 80,000 accents in time that grows with their number, with $name', ({ value }) => {
+    const cpuMs = cpuStopwatch();
+    text.parse(value);
+    expect(cpuMs()).toBeLessThan(500);
+  });
+
+  it.each([
     [0, '0'],
     [40, '40'],
     [10_000_001, '10000001'],
     [Number.MAX_SAFE_INTEGER, '9007199254740991'],
-  ])('reads the number %j as its digits', (value, digits) => {
-    expect(text.parse(value)).toBe(digits);
+  ])('reads the number %j as its digits', async (value, digits) => {
+    expect(await received(text, value)).toBe(digits);
   });
 
   it.each([Number.MAX_SAFE_INTEGER + 1, 1e20, 1.5, Number.NaN, true, ['marsh'], { text: 'marsh' }])(
@@ -122,8 +181,8 @@ describe('optionalList', () => {
       value: ['0040', 'true', 'null'],
       want: ['0040', 'true', 'null'],
     },
-  ])('takes $name', ({ value, want }) => {
-    expect(codes.parse(value)).toEqual(want);
+  ])('takes $name', async ({ value, want }) => {
+    expect(await received(codes, value)).toEqual(want);
   });
 
   it.each<{ name: string; value: unknown; want: number[] }>([
@@ -132,8 +191,8 @@ describe('optionalList', () => {
     { name: 'a number as text', value: '2024', want: [2024] },
     { name: 'numbers as text', value: ['2023', ' 2024 '], want: [2023, 2024] },
     { name: 'a list as JSON text', value: '[2023,"2024"]', want: [2023, 2024] },
-  ])('takes $name for a list of numbers', ({ value, want }) => {
-    expect(years.parse(value)).toEqual(want);
+  ])('takes $name for a list of numbers', async ({ value, want }) => {
+    expect(await received(years, value)).toEqual(want);
   });
 
   it.each<{ name: string; value: unknown }>([
@@ -141,8 +200,8 @@ describe('optionalList', () => {
     { name: 'an object as JSON text', value: '{"field":"start","from":"2024-01-01"}' },
     { name: 'objects as JSON text', value: '[{"field":"start","from":"2024-01-01"}]' },
     { name: 'a list of JSON texts', value: ['{"field":"start","from":"2024-01-01"}'] },
-  ])('takes $name for a list of objects', ({ value }) => {
-    expect(ranges.parse(value)).toEqual([{ field: 'start', from: '2024-01-01' }]);
+  ])('takes $name for a list of objects', async ({ value }) => {
+    expect(await received(ranges, value)).toEqual([{ field: 'start', from: '2024-01-01' }]);
   });
 
   it('reads a blank inside an entry as unset too', () => {

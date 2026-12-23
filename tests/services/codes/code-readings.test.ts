@@ -103,6 +103,41 @@ describe('a core number typed in another form', () => {
   );
 });
 
+describe('a grant number as papers write it', () => {
+  const FILLED =
+    'The serial number 90001 was filled to six digits, as 090001. If it had lost a digit, the grant meant is another one.';
+
+  it.each([
+    // Only words were dropped, and what is left was typed whole.
+    ['NIH grant no. R01CA900001', 'R01CA900001', null],
+    ['(R01 CA900001/CA/NCI NIH HHS/United States).', 'R01CA900001', null],
+    ['5/R01/CA900001/03', 'R01CA900001', 'Covers every year of the grant.'],
+    // A type digit is on one award's number, so it says as much as a year does.
+    ['5R01CA900001', 'R01CA900001', 'Covers every year of the grant.'],
+    [
+      'NIH 5 RO1 CA900001',
+      'R01CA900001',
+      'The activity code RO1 was read as R01. Covers every year of the grant.',
+    ],
+    ['1R01CA900001-01A1 to TL', 'R01CA900001', 'Covers every year of the grant.'],
+    ['R01CA900001 to T.L.', 'R01CA900001', null],
+    ['R01 CA90001', 'R01CA090001', FILLED],
+    ['RO1CA900001', 'R01CA900001', 'The activity code RO1 was read as R01.'],
+    ['R01CA9OOO01', 'R01CA900001', 'The serial number 9OOO01 was read as 900001.'],
+    [
+      'NIH RO1 CA-90001-05A1',
+      'R01CA090001',
+      `The activity code RO1 was read as R01. ${FILLED} Covers every year of the grant.`,
+    ],
+  ])('sends %j as %s and says what was changed: %j', async (value, sentAs, note) => {
+    const { codeResolution, filters } = await resolve({ project_nums: [value] });
+    expect(filters.project_nums).toEqual([sentAs]);
+    expect(codeResolution).toEqual([
+      { input: 'project_nums', value, sent_as: sentAs, status: 'normalized', note },
+    ]);
+  });
+});
+
 describe('a value that stands for something wider', () => {
   it.each([
     ['CA', 'NCI'],

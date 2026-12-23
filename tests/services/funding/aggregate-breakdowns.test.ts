@@ -99,6 +99,14 @@ const SINGLE_VALUE_DIMENSIONS: readonly DimensionCase[] = [
     label: 'WESTERMOOR MARINE INSTITUTE',
   },
   {
+    dimension: 'organization_type',
+    fields: { organization_type: { code: '30', name: 'OVERALL MEDICAL' } },
+    // A name without a code says nothing the code would.
+    missing: { organization_type: { code: null, name: 'Independent Hospitals' } },
+    key: '30',
+    label: 'Independent hospitals',
+  },
+  {
     dimension: 'department',
     fields: { organization: { dept_type: 'ZOOLOGY' } },
     missing: { organization: { dept_type: null } },
@@ -122,7 +130,7 @@ const SINGLE_VALUE_DIMENSIONS: readonly DimensionCase[] = [
 ];
 
 describe('dimensions', () => {
-  it('are these twelve', () => {
+  it('are these thirteen', () => {
     expect([...DIMENSIONS].sort()).toEqual([
       'activity_code',
       'administering_ic',
@@ -135,6 +143,7 @@ describe('dimensions', () => {
       'org_country',
       'org_state',
       'organization',
+      'organization_type',
       'study_section',
     ]);
     // fiscal_year and funding_ic behave unlike the rest and have cases of their own below.
@@ -161,6 +170,8 @@ describe('dimensions', () => {
               key,
               label,
               median_award_amount: 210_000,
+              multiyear_award_amount: null,
+              multiyear_award_years: 0,
               projects: 2,
               total_award_amount: 420_000,
             },
@@ -170,6 +181,8 @@ describe('dimensions', () => {
               key: null,
               label: null,
               median_award_amount: 50_000,
+              multiyear_award_amount: null,
+              multiyear_award_years: 0,
               projects: 1,
               total_award_amount: 50_000,
             },
@@ -237,6 +250,11 @@ describe('labels', () => {
     { dimension: 'funding_ic', fields: { agency_ic_fundings: [paidBy('QQX', 1)] }, key: 'QQX' },
     { dimension: 'funding_mechanism', fields: { funding_mechanism: 'Prizes' }, key: 'Prizes' },
     { dimension: 'org_state', fields: { organization: { org_state: 'ZZ' } }, key: 'ZZ' },
+    {
+      dimension: 'organization_type',
+      fields: { organization_type: { code: '40', name: 'SCHOOLS OF MEDICINE' } },
+      key: '40',
+    },
   ])('are null for the $dimension $key, which has no known name', ({ dimension, fields, key }) => {
     expect(labelsBy(dimension, [award({ award_amount: 1, ...fields })])).toEqual({ [key]: null });
   });
@@ -298,6 +316,51 @@ describe('labels', () => {
         key: 'DIVISION OF IMAGINED SCIENCES',
         label: 'DIVISION OF IMAGINED SCIENCES',
       },
+    ]);
+  });
+
+  const typed = (code: string | null, name: string | null) => ({
+    organization_type: { code, name },
+  });
+
+  it('name an organization type by its code, not by any school it covers', () => {
+    const rows = [
+      award({ appl_id: 1, fiscal_year: 2022, ...typed('10', 'SCHOOLS OF MEDICINE') }),
+      award({ appl_id: 2, fiscal_year: 2023, ...typed('10', 'UNIVERSITY-WIDE') }),
+      award({ appl_id: 3, fiscal_year: 2024, ...typed('10', null) }),
+      // The same name under another code belongs to that code.
+      award({ appl_id: 4, fiscal_year: 2024, ...typed('20', 'SCHOOLS OF MEDICINE') }),
+      award({ appl_id: 5, fiscal_year: 2024, ...typed('30', 'Unavailable') }),
+      award({ appl_id: 6, fiscal_year: 2024, ...typed('NP', 'N/A') }),
+      award({ appl_id: 7, fiscal_year: 2024, ...typed('FP', 'Domestic For-Profits') }),
+    ];
+    expect(labelsBy('organization_type', rows)).toEqual({
+      '10': 'Higher education',
+      '20': 'Research institutes',
+      '30': 'Independent hospitals',
+      NP: 'Other nonprofits',
+      FP: 'For-profits',
+    });
+    expect(groupsBy('organization_type', rows)).toMatchObject([
+      { award_years: 3, key: '10' },
+      { award_years: 1, key: '20' },
+      { award_years: 1, key: '30' },
+      { award_years: 1, key: 'FP' },
+      { award_years: 1, key: 'NP' },
+    ]);
+  });
+
+  it('put every row without a type code in one group with no name, whatever name it carries', () => {
+    const rows = [
+      award({ appl_id: 1, award_amount: 100, ...typed(null, 'Independent Hospitals') }),
+      award({ appl_id: 2, award_amount: 20, ...typed(null, 'Unavailable') }),
+      award({ appl_id: 3, award_amount: 3, ...typed(null, null) }),
+      award({ appl_id: 4, award_amount: 4_000, organization_type: null }),
+      award({ appl_id: 5, award_amount: 50_000, ...typed('30', 'Independent Hospitals') }),
+    ];
+    expect(groupsBy('organization_type', rows)).toMatchObject([
+      { award_years: 1, key: '30', total_award_amount: 50_000 },
+      { award_years: 4, key: null, label: null, total_award_amount: 4_123 },
     ]);
   });
 
@@ -397,6 +460,8 @@ describe('funding_ic', () => {
             key: 'NCI',
             label: 'National Cancer Institute',
             median_award_amount: 300_000,
+            multiyear_award_amount: null,
+            multiyear_award_years: 0,
             projects: 1,
             total_award_amount: 300_000,
           },
@@ -406,6 +471,8 @@ describe('funding_ic', () => {
             key: 'NIA',
             label: 'National Institute on Aging',
             median_award_amount: 150_000,
+            multiyear_award_amount: null,
+            multiyear_award_years: 0,
             projects: 1,
             total_award_amount: 150_000,
           },
@@ -421,6 +488,8 @@ describe('funding_ic', () => {
             key: 'NCI',
             label: 'National Cancer Institute',
             median_award_amount: 450_000,
+            multiyear_award_amount: null,
+            multiyear_award_years: 0,
             projects: 1,
             total_award_amount: 450_000,
           },
@@ -459,6 +528,8 @@ describe('funding_ic', () => {
         key: null,
         label: null,
         median_award_amount: 50_000,
+        multiyear_award_amount: null,
+        multiyear_award_years: 0,
         projects: 1,
         total_award_amount: 100_000,
       },
@@ -501,6 +572,101 @@ describe('funding_ic', () => {
   });
 });
 
+describe('multi-year awards in a group', () => {
+  /** Each group as its key, how many multi-year awards it has, and what they are worth. */
+  const multiyearBy = (dimension: Dimension, rows: readonly AwardRow[]) =>
+    groupsBy(dimension, rows).map((group) => [
+      group.key,
+      group.multiyear_award_years,
+      group.multiyear_award_amount,
+    ]);
+
+  it('are counted year by year, and are unknown for a year in which none is marked', () => {
+    const rows = [
+      award({ appl_id: 1, fiscal_year: 2005, multiyear_award_flag: null }),
+      award({ appl_id: 2, fiscal_year: 2024, multiyear_award_flag: 'N' }),
+      award({ appl_id: 3, fiscal_year: 2024, multiyear_award_flag: null }),
+      award({ appl_id: 4, award_amount: 2_500_000, fiscal_year: 2025, multiyear_award_flag: 'Y' }),
+      award({ appl_id: 5, award_amount: 900_000, fiscal_year: 2025, multiyear_award_flag: 'Y' }),
+      award({ appl_id: 6, award_amount: 700_000, fiscal_year: 2025, multiyear_award_flag: 'N' }),
+      award({ appl_id: 7, award_amount: null, fiscal_year: 2026, multiyear_award_flag: 'Y' }),
+    ];
+    expect(multiyearBy('fiscal_year', rows)).toEqual([
+      ['2005', null, null],
+      ['2024', 0, null],
+      ['2025', 2, 3_400_000],
+      ['2026', 1, null],
+    ]);
+    expect(aggregateAwards(rows, []).totals).toMatchObject({
+      multiyear_award_amount: 3_400_000,
+      multiyear_award_years: 3,
+      multiyear_unknown_award_years: 2,
+    });
+  });
+
+  it('are worth what each funder paid when they are grouped by funder', () => {
+    const rows = [
+      award({
+        agency_ic_fundings: [paidBy('NCI', 300_000), paidBy('NIA', 150_000)],
+        appl_id: 1,
+        award_amount: 500_000,
+        multiyear_award_flag: 'Y',
+      }),
+      award({
+        agency_ic_fundings: [paidBy('NCI', 80_000)],
+        appl_id: 2,
+        award_amount: 80_000,
+        multiyear_award_flag: 'N',
+      }),
+    ];
+    expect(multiyearBy('funding_ic', rows)).toEqual([
+      ['NCI', 1, 300_000],
+      ['NIA', 1, 150_000],
+      // What the source attributes to nobody.
+      [null, 1, 50_000],
+    ]);
+    expect(multiyearBy('administering_ic', rows)).toEqual([['NCI', 1, 500_000]]);
+  });
+
+  it('have an unknown worth under a funder of an award with no amount, or whose part is unpublished', () => {
+    const rows = [
+      award({
+        agency_ic_fundings: [paidBy('NHLBI', 300_000)],
+        appl_id: 1,
+        award_amount: null,
+        multiyear_award_flag: 'Y',
+      }),
+      award({
+        agency_ic_fundings: [paidBy('NCI', 60_000), paidBy('NIA', null)],
+        appl_id: 2,
+        award_amount: 60_000,
+        multiyear_award_flag: 'Y',
+      }),
+    ];
+    expect(multiyearBy('funding_ic', rows)).toEqual([
+      ['NCI', 1, 60_000],
+      ['NHLBI', 1, null],
+      ['NIA', 1, null],
+    ]);
+  });
+
+  it('do not change the order of the groups', () => {
+    const under = (appl_id: number, code: string, award_amount: number, flag: string | null) =>
+      award({ activity_code: code, appl_id, award_amount, multiyear_award_flag: flag });
+    const rows = [
+      under(1, 'R15', 500_000, 'Y'),
+      under(2, 'R01', 600_000, null),
+      under(3, 'DP2', 400_000, 'Y'),
+      under(4, 'DP2', 90_000, 'N'),
+    ];
+    expect(multiyearBy('activity_code', rows)).toEqual([
+      ['R01', null, null],
+      ['R15', 1, 500_000],
+      ['DP2', 1, 400_000],
+    ]);
+  });
+});
+
 describe('group amounts', () => {
   /** Gaps in different places on different rows, so that every dimension has a null group with money in it. */
   const rows = [
@@ -520,6 +686,7 @@ describe('group amounts', () => {
       funding_mechanism: null,
       opportunity_number: null,
       organization: null,
+      organization_type: null,
     }),
     award({
       activity_code: 'K99',

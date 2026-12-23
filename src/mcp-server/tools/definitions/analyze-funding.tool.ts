@@ -18,7 +18,7 @@ import {
 import type { AwardRow, AwardYear } from '@/services/funding/award-row.js';
 import {
   type CohortReading,
-  ROWS_PER_CALL,
+  countSubprojects,
   readCohort,
   SPLIT_WITHOUT_CANVAS,
   type Staged,
@@ -49,16 +49,20 @@ import {
   clampedSchema,
   codeResolutionSchema,
   emptyYearsNotice,
+  leftOutNotice,
+  possessiveNotice,
   renderAppliedFilters,
   renderClamped,
   renderCodeResolution,
   renderNotice,
   renderUnmatchedValues,
+  sharedNamesNotice,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
-import { inline, integer, yesNo } from '../markdown-text.js';
+import { inline, integer, usd, yesNo } from '../markdown-text.js';
 import { blankAsUnset, listWithDefault } from '../optional-input.js';
+import { sharedNames } from '../organization-names.js';
 import {
   appliedFilters,
   type ProjectFilters,
@@ -180,14 +184,6 @@ const CANVAS_ERRORS = [
       'Call nihreporter_analyze_funding without canvas_id to start again; rows read in the last hour come from cache.',
     thrownBy: 'service',
   },
-  {
-    reason: 'canvas_capacity_exhausted',
-    code: JsonRpcErrorCode.RateLimited,
-    when: "Too many canvases are live, and this cohort can't finish without one.",
-    retryable: true,
-    recovery: `Reuse a canvas_id you already hold, or retry later. Cohorts up to ${integer.format(ROWS_PER_CALL)} rows need no canvas in nihreporter_analyze_funding.`,
-    thrownBy: 'service',
-  },
 ] as const;
 
 /** The federal fiscal year under way: it starts on October 1 of the calendar year before. */
@@ -196,13 +192,55 @@ function currentFiscalYear(): number {
   return now.getUTCFullYear() + (now.getUTCMonth() >= 9 ? 1 : 0);
 }
 
+/** Says how much of a total pays for several years. Nothing when RePORTER flags no such award, or none either way. */
+function multiyearNotice({
+  multiyear_award_amount: amount,
+  multiyear_award_years: count,
+}: FundingTotals): string[] {
+  if (!count) return [];
+  const share = amount === null ? '' : `, with ${usd(amount)} of the total,`;
+  const subject =
+    count === 1
+      ? `1 award-year${share} is a multi-year award`
+      : `${integer.format(count)} award-years${share} are multi-year awards`;
+  return [
+    `${subject}: one amount pays for the whole budget period and is booked in one fiscal year.`,
+    // Without an amount there is no part to set apart.
+    ...(amount === null
+      ? []
+      : ["Each group's part is in multiyear_award_amount. Set it apart before comparing years."]),
+  ];
+}
+
+/** A breakdown holds `group_limit` groups, which can be fewer than there are names. */
+const SEE_ALL_ORGANIZATIONS =
+  'group_by "organization" lists them all. Raise group_limit if it shows only some.';
+
+/** What the notices about a finished cohort go by. */
+interface TotalsFacts {
+  /** The rows that count, one for each award-year in the totals. */
+  countedRows: readonly AwardRow[];
+  filters: ProjectFilters;
+  /** Whether subprojects that match were read, to count where their parent award isn't in the set. */
+  readsSubprojects: boolean;
+  rows: readonly AwardRow[];
+  /** How many subprojects a cohort of investigators leaves out, or null when that isn't known. */
+  subprojectsLeftOut: number | null;
+  totals: FundingTotals;
+  unmatched: UnmatchedValue[];
+}
+
 /** What a reader could get wrong about the totals of a finished cohort. */
-function totalsNotices(
-  filters: ProjectFilters,
-  rows: readonly AwardRow[],
-  totals: FundingTotals,
-  unmatched: readonly UnmatchedValue[],
-): string[] {
+function totalsNotices({
+  countedRows,
+  filters,
+  readsSubprojects,
+  rows,
+  subprojectsLeftOut,
+  totals,
+  unmatched,
+}: TotalsFacts): string[] {
+  const { pi_profile_ids: profileIds = [] } = filters;
   const notices: string[] = [];
   if (rows.length === 0) {
     notices.push(
@@ -210,7 +248,18 @@ function totalsNotices(
     );
   }
   const years = new Set(rows.map(({ fiscal_year }) => fiscal_year));
-  notices.push(...unmatchedNotice(unmatched), ...emptyYearsNotice(filters, [...years]));
+  notices.push(
+    ...unmatchedNotice(unmatched, { includesSubprojects: readsSubprojects }),
+    ...sharedNamesNotice(
+      sharedNames(
+        filters,
+        countedRows.map(({ org_name }) => org_name),
+      ),
+      { isWholeSet: true, seeAll: SEE_ALL_ORGANIZATIONS },
+    ),
+    ...possessiveNotice(filters),
+    ...emptyYearsNotice(filters, [...years]),
+  );
   const now = currentFiscalYear();
   for (const year of [...years].filter((year) => year >= now).sort((a, b) => a - b)) {
     notices.push(`FY${year} is still being awarded, so it isn't comparable with earlier years.`);
@@ -223,6 +272,7 @@ function totalsNotices(
         : `${withoutAmount} award-years carry no published amount and are not in the total.`,
     );
   }
+  notices.push(...multiyearNotice(totals));
   if (standIns > 0) {
     notices.push(
       standIns === 1
@@ -230,7 +280,13 @@ function totalsNotices(
         : `${standIns} subprojects matched where their parent award didn't, and are counted in place of their parents.`,
       "NIH's amounts for a center's subprojects can add up to more than the center's own award.",
     );
+    if (profileIds.length > 0) {
+      notices.push(
+        'nihreporter_get_pi_portfolio leaves subprojects out, so its totals can be lower.',
+      );
+    }
   }
+  notices.push(...leftOutNotice(subprojectsLeftOut, profileIds));
   if (filters.agency_role === 'funding') {
     notices.push('Totals are whole awards. For what each IC paid, read the funding_ic breakdown.');
   }
@@ -350,8 +406,8 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
 
   return tool(NAME, {
     description: canvasEnabled
-      ? "Total NIH funding for a set of awards, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. A large set takes several calls: repeat with the same filters and the returned canvas_id until complete is true. A set with more rows than fact_limit is also staged for SQL."
-      : `Total NIH funding for a set of awards, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. One call totals up to ${integer.format(ROWS_PER_CALL)} rows.`,
+      ? "Total NIH funding for a set of awards or a group of investigators, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. A large set can take several calls: repeat with the same filters and the returned canvas_id until complete is true. A set with more rows than fact_limit is also staged for SQL."
+      : `Total NIH funding for a set of awards or a group of investigators, broken down by year, institute, organization, and more. Each dollar is counted once: a subproject counts only when its parent award isn't in the set. One call totals up to ${integer.format(PROJECT_WINDOW)} rows. If a large set runs out of time, repeat the call: what was read is kept for an hour.`,
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     inputAliases: { ics: 'agencies', institutes: 'agencies' },
 
@@ -361,7 +417,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         max: 3,
         defaults: ['fiscal_year'],
         description:
-          'What to break the totals down by. Each entry is a breakdown of its own, not a cross-table. administering_ic gives the whole amount to the institute that runs the award, and funding_ic gives each institute what it paid.',
+          'What to break the totals down by. Each entry is a breakdown of its own, not a cross-table. administering_ic gives the whole amount to the institute that runs the award, and funding_ic gives each institute what it paid. organization_type keeps universities, hospitals, and companies apart, with NIH laboratories, organizations outside the US, and many contracts, university contracts included, under a null key.',
         itemDescription: 'One dimension.',
       }),
       group_limit: groupLimitInput.schema(gates),
@@ -450,9 +506,18 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: "A project_nums value isn't a grant number.",
+        when: "A project_nums value isn't a grant number, or holds more than one.",
         recovery:
-          'Send grant numbers such as R01CA240638. For a contract number or an appl_id use nihreporter_get_project.',
+          'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+        thrownBy: 'service',
+      },
+      {
+        reason: 'ambiguous_identifier',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'Several grants share a number in project_nums that has no activity code.',
+        recovery:
+          'Put the grant you mean in its place, or every grant this error lists, and call nihreporter_analyze_funding again. nihreporter_get_project with the short number shows what each one is.',
         thrownBy: 'service',
       },
       {
@@ -487,7 +552,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         reason: 'cohort_too_large',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: `More than ${integer.format(canvasEnabled ? PROJECT_WINDOW : ROWS_PER_CALL)} rows match.`,
+        when: `More than ${integer.format(PROJECT_WINDOW)} rows match.`,
         recovery: canvasEnabled
           ? 'Split it by fiscal_years, or by institute in agencies when a year is still too large or active_only is set, which excludes fiscal_years. Call nihreporter_analyze_funding once per slice with fact_limit 0 so that every slice is staged, starting without a canvas_id and passing the one it returns to each later call. The split is complete when staged.rows equals the matched_rows in this error.'
           : SPLIT_WITHOUT_CANVAS,
@@ -501,7 +566,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       const call = createCallBudget(ctx);
       const groups = groupLimitInput.apply(input.group_limit, ctx, NAME);
       const facts = factLimitInput.apply(input.fact_limit, ctx, NAME);
-      const clamped = [groups.clamped, facts.clamped].filter((cut) => cut !== null);
+      const clamped = [...groups.clamped, ...facts.clamped];
       ctx.enrich({ code_resolution: [], unmatched_values: null, clamped });
 
       validateFilters(input);
@@ -513,8 +578,9 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       const { codeResolution, filters } = await resolveCodes(input, call);
       ctx.enrich({ code_resolution: codeResolution });
 
-      // A category or a phrase can sit on a center's subprojects alone. Any other filter finds the parent
-      // too, and reading parents only keeps the money with the institution that holds the award.
+      // A category or a phrase can sit on a center's subprojects alone. Every other filter but
+      // pi_profile_ids finds the parent too, and reading parents only keeps the money with the institution
+      // that holds the award. Subprojects of investigators whom no parent names are counted and left out.
       const readsSubprojects = Boolean(filters.text || filters.spending_categories?.length);
       const reading = await readCohort(
         {
@@ -558,11 +624,29 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       const countedRows = (rows ?? []).filter(({ appl_id }) => counted?.has(appl_id));
       const awardYears = countedRows.slice(0, facts.value).map(withoutFunders);
 
+      const subprojectsLeftOut =
+        rows && filters.pi_profile_ids?.length && !readsSubprojects
+          ? await countSubprojects(toCriteria(filters), call)
+          : 0;
+
       const notices = readingNotices(reading, clamped);
-      const unmatched = unmatchedValues(filters, rows);
+      const unmatched = unmatchedValues(filters, rows, reading.profileIds);
       ctx.enrich({ unmatched_values: unmatched });
-      if (rows && own && unmatched) {
-        notices.push(...totalsNotices(filters, rows, own.totals, unmatched));
+      if (rows && own) {
+        notices.push(
+          ...totalsNotices({
+            countedRows,
+            filters,
+            readsSubprojects,
+            rows,
+            subprojectsLeftOut,
+            totals: own.totals,
+            unmatched: unmatched ?? [],
+          }),
+        );
+      } else {
+        // Worth knowing before the rest of the set is read.
+        notices.push(...possessiveNotice(filters));
       }
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 

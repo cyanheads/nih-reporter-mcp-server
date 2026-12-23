@@ -1,35 +1,28 @@
 /**
- * @fileoverview The investigator tool: finds the one person meant by a profile id or a name, and totals the
- * awards that name them. A name that fits several people returns them all, since picking one would put
- * someone else's funding under it.
+ * @fileoverview The investigator tool: answers with the one person meant by a profile id or a name and the
+ * totals of the awards that name them. A name that fits several people returns them all, since picking one
+ * would put someone else's funding under it.
  * @module mcp-server/tools/definitions/get-pi-portfolio
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '@/config/server-config.js';
-import { aggregateAwards, type Dimension } from '@/services/funding/aggregate-awards.js';
+import type { Candidate } from '@/services/investigators/candidates.js';
 import {
-  AWARD_ROW_FIELDS,
-  type AwardRow,
-  includeFields,
-  latestFirst,
-  personName,
-  toAwardRow,
-} from '@/services/funding/award-row.js';
-import {
-  type Candidate,
-  describeInvestigator,
-  tallyCandidates,
-} from '@/services/investigators/candidates.js';
-import { type CallBudget, createCallBudget } from '@/services/reporter/call-budget.js';
-import { readAllLinks } from '@/services/reporter/read-all-links.js';
-import {
-  getReporterService,
-  MAX_PAGE_ROWS,
-  PROJECT_WINDOW,
-} from '@/services/reporter/reporter-service.js';
-import type { ProjectCriteria, UpstreamProject } from '@/services/reporter/types.js';
+  type CoInvestigator,
+  MAX_LINKS,
+  MAX_ROWS,
+  type NameSearch,
+  type Portfolio,
+  type PortfolioProject,
+  type PortfolioTotals,
+  type PublicationLinks,
+  readPortfolio,
+  searchName,
+} from '@/services/investigators/portfolio.js';
+import { createCallBudget } from '@/services/reporter/call-budget.js';
+import { PROJECT_WINDOW } from '@/services/reporter/reporter-service.js';
 import { countInput } from '../count-input.js';
 import {
   fundingGroupSchema,
@@ -37,33 +30,17 @@ import {
   renderBreakdown,
   renderTotals,
 } from '../funding-output.js';
-import { clampedSchema, renderClamped } from '../input-notes.js';
-import { MAX_PROFILE_ID, parseInvestigatorName } from '../investigator-name.js';
+import { clampedSchema, countOfAwardYears, renderClamped } from '../input-notes.js';
+import { MAX_PROFILE_ID, nameNotes } from '../investigator-name.js';
 import { allOf, cell, inline, integer, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
 import { optionalList, optionalText } from '../optional-input.js';
-import { parseProjectId } from '../project-id.js';
 import { projectRowSchema } from '../project-record.js';
 import { UPSTREAM_ERRORS } from '../upstream-errors.js';
 
 const NAME = 'nihreporter_get_pi_portfolio';
 
-/** Pages read for a name, and again for the person's awards. */
-const MAX_PAGES = 5;
-const MAX_ROWS = MAX_PAGES * MAX_PAGE_ROWS;
-
-/** Two pages of links. A person with more leads a center or a training grant, where the total says enough. */
-const MAX_LINKS = 2 * MAX_PAGE_ROWS;
-
 /** Enough to recognize a person by. Their portfolio lists the rest. */
 const MAX_CANDIDATE_ORGANIZATIONS = 3;
-
-const NAME_FIELDS = includeFields(['is_active', 'organization', 'principal_investigators']);
-
-const PORTFOLIO_FIELDS = [...AWARD_ROW_FIELDS, ...includeFields(['principal_investigators'])];
-
-function countOfAwardYears(count: number): string {
-  return `${integer.format(count)} award-year${count === 1 ? '' : 's'}`;
-}
 
 /** The most candidates one answer lists. */
 const MAX_CANDIDATES = 100;
@@ -103,7 +80,7 @@ const candidateSchema = z
     name_match: z
       .enum(['exact', 'partial'])
       .describe(
-        'exact when the name equals the one asked for in every part given, partial when it only contains those parts.',
+        'exact when the name equals the one asked for in every part given, a suffix such as Jr included. partial when it only contains those parts, has the initials given, or lacks the suffix.',
       ),
     organizations: z
       .array(z.string().describe('Name of one organization.'))
@@ -166,7 +143,7 @@ const portfolioTotalsSchema = fundingTotalsSchema.extend({
     .describe(
       'Part of total_award_amount from award-years where someone else is the contact investigator, or null when none of those has a published amount.',
     ),
-});
+}) satisfies z.ZodType<PortfolioTotals>;
 
 const projectSchema = z
   .object({
@@ -204,7 +181,9 @@ const projectSchema = z
       .boolean()
       .describe('Whether the budget period of one of those award-years has not ended.'),
   })
-  .describe('One project. Its title, code, institute, and role are from its latest award-year.');
+  .describe(
+    'One project. Its title, code, institute, and role are from its latest award-year.',
+  ) satisfies z.ZodType<PortfolioProject>;
 
 const coInvestigatorSchema = z
   .object({
@@ -218,7 +197,7 @@ const coInvestigatorSchema = z
     name: nameSchema,
     projects: z.number().int().describe('Distinct projects that name both people.'),
   })
-  .describe('One other investigator.');
+  .describe('One other investigator.') satisfies z.ZodType<CoInvestigator>;
 
 const publicationLinksSchema = z.object({
   total_links: z
@@ -233,35 +212,7 @@ const publicationLinksSchema = z.object({
   complete: z
     .boolean()
     .describe(`Whether every link was read, which is done only up to ${MAX_LINKS} of them.`),
-});
-
-type Project = z.infer<typeof projectSchema>;
-type CoInvestigator = z.infer<typeof coInvestigatorSchema>;
-type PublicationLinks = z.infer<typeof publicationLinksSchema>;
-
-/** An award-year that names the person. */
-interface NamedAward {
-  award: AwardRow;
-  isContact: boolean;
-  row: UpstreamProject;
-}
-
-interface NameQuery {
-  fiscalYears: number[] | undefined;
-  name: string;
-  orgName: string | undefined;
-}
-
-interface NameSearch {
-  candidates: Candidate[];
-  complete: boolean;
-  /** The one person the name can mean, if there is just one. */
-  only: Candidate | undefined;
-  query: NameQuery;
-  rowsMatched: number;
-  rowsRead: number;
-  unidentifiedRows: number;
-}
+}) satisfies z.ZodType<PublicationLinks>;
 
 /** What is returned about a person when there isn't one. */
 const NO_PORTFOLIO = {
@@ -276,209 +227,26 @@ const NO_PORTFOLIO = {
   publication_links: null,
 };
 
-/** Reads up to {@link MAX_ROWS} award-years, subprojects included, newest application first. */
-async function readAwards(criteria: ProjectCriteria, fields: readonly string[], call: CallBudget) {
-  const { complete, rows, stoppedBy, total } = await getReporterService().readAllProjects(
-    {
-      criteria: { ...criteria, exclude_subprojects: false },
-      fields,
-      order: 'desc',
-      maxPages: MAX_PAGES,
-    },
-    call,
-  );
-  if (stoppedBy) throw stoppedBy;
-  return { complete, rows, total };
-}
-
-/** Finds the people a name can mean, and the one it does mean when nobody else fits as well. */
-async function searchName(query: NameQuery, call: CallBudget): Promise<NameSearch> {
-  const { fiscalYears, name, orgName } = query;
-  const parsed = parseInvestigatorName(name);
-  const { complete, rows, total } = await readAwards(
-    {
-      pi_names: [parsed.criterion],
-      ...(orgName && { org_names: [orgName] }),
-      ...(fiscalYears && { fiscal_years: fiscalYears }),
-    },
-    NAME_FIELDS,
-    call,
-  );
-  const { candidates, unidentifiedRows } = tallyCandidates(rows, parsed);
-  const exact = candidates.filter(({ name_match }) => name_match === 'exact');
-  const [first, ...rest] = exact.length > 0 ? exact : candidates;
-  return {
-    candidates,
-    complete,
-    // Among unread rows there can be a namesake, however good this match looks.
-    only: complete && rest.length === 0 ? first : undefined,
-    query,
-    rowsMatched: total,
-    rowsRead: rows.length,
-    unidentifiedRows,
-  };
-}
-
-function aggregate(held: readonly NamedAward[], dimensions: readonly Dimension[] = []) {
-  return aggregateAwards(
-    held.map(({ award }) => award),
-    dimensions,
-  );
-}
-
-/** `held` is one project's award-years, the one to describe it by first. */
-function toProject(key: string, held: readonly NamedAward[]): Project {
-  const { totals } = aggregate(held);
-  const years = held.map(({ award }) => award.fiscal_year);
-  const latest = held[0];
-  return {
-    project_key: key,
-    title: latest?.award.title ?? null,
-    activity_code: latest?.award.activity_code ?? null,
-    administering_ic: latest?.award.administering_ic ?? null,
-    role: latest?.isContact ? 'contact' : 'multi_pi',
-    first_fiscal_year: Math.min(...years),
-    last_fiscal_year: Math.max(...years),
-    award_years: totals.award_years,
-    total_award_amount: totals.total_award_amount,
-    is_active: totals.active_award_years > 0,
-  };
-}
-
-function latestProjectFirst(a: Project, b: Project): number {
-  return (
-    b.last_fiscal_year - a.last_fiscal_year ||
-    // A missing amount sorts below a published $0.
-    (b.total_award_amount ?? -1) - (a.total_award_amount ?? -1) ||
-    (a.project_key < b.project_key ? -1 : 1)
-  );
-}
-
-/** Everyone else on the awards, whoever shares the most projects first, and among equals the most recent. */
-function coInvestigatorsOf(profileId: number, awards: readonly NamedAward[]): CoInvestigator[] {
-  const others = awards.flatMap(({ award, row }) =>
-    (row.principal_investigators ?? [])
-      .filter((person) => person.profile_id !== profileId)
-      .map((person) => ({
-        name: personName(person),
-        profileId: person.profile_id ?? null,
-        project: award.project_key,
-      })),
-  );
-  const byPerson = Map.groupBy(others, ({ name, profileId: id }) => id ?? name);
-  return [...byPerson]
-    .flatMap(([person, seen]) =>
-      person === null
-        ? []
-        : {
-            profile_id: typeof person === 'number' ? person : null,
-            name: seen.map(({ name }) => name).find(Boolean) ?? null,
-            projects: new Set(seen.map(({ project }) => project)).size,
-          },
-    )
-    .sort((a, b) => b.projects - a.projects);
-}
-
-/** Counts the articles linked to the grants among `awards`. Null when there is no grant. */
-async function countLinks(
-  awards: readonly NamedAward[],
-  call: CallBudget,
-): Promise<PublicationLinks | null> {
-  const cores = new Set(
-    awards.flatMap(({ award }) => {
-      const id = parseProjectId(award.project_key);
-      return id?.kind === 'grant' ? id.core : [];
-    }),
-  );
-  if (cores.size === 0) return null;
-  const { complete, links, total } = await readAllLinks(
-    { core_project_nums: [...cores] },
-    MAX_LINKS,
-    call,
-  );
-  return {
-    total_links: total,
-    distinct_pmids: complete ? new Set(links.map(({ pmid }) => pmid)).size : null,
-    complete,
-  };
-}
-
-/** Where to see award-years that are left out of the figures. */
-function howToList(profileId: number): string {
-  return `nihreporter_search_projects with pi_profile_ids [${profileId}] and include_subprojects true`;
-}
-
-/** Reads and totals the awards of one person. Null when RePORTER names them on none. */
-async function readPortfolio(profileId: number, call: CallBudget) {
-  const { complete, rows, total } = await readAwards(
-    { pi_profile_ids: [profileId] },
-    PORTFOLIO_FIELDS,
-    call,
-  );
-  const profile = describeInvestigator(profileId, rows);
-  if (profile === null) return null;
-  const { name, organizations, organizations_as_contact, profile_id } = profile;
-  const investigator = { profile_id, name, organizations, organizations_as_contact };
-  if (!complete) {
-    return {
-      guidance: [
-        `RePORTER names this person on ${integer.format(total)} award-years, more than the ${integer.format(MAX_ROWS)} that can be read here, so nothing is totalled. To page through them, call ${howToList(profileId)}.`,
-      ],
-      portfolio: { ...NO_PORTFOLIO, investigator },
-    };
+/** What the portfolio leaves out, and where to see it. */
+function coverageGuidance({ figures, investigator, rowsMatched }: Portfolio): string[] {
+  const howToList = `nihreporter_search_projects with pi_profile_ids [${investigator.profile_id}] and include_subprojects true`;
+  if (figures === null) {
+    return [
+      `RePORTER names this person on ${integer.format(rowsMatched)} award-years, more than the ${integer.format(MAX_ROWS)} that can be read here, so nothing is totalled. For totals, call nihreporter_analyze_funding with pi_profile_ids [${investigator.profile_id}]. To page through them, call ${howToList}.`,
+    ];
   }
-
-  const named = rows.toSorted(latestFirst).map((row): NamedAward => {
-    const people = row.principal_investigators ?? [];
-    return {
-      award: toAwardRow(row),
-      isContact: people.some((p) => p.profile_id === profileId && p.is_contact_pi === true),
-      row,
-    };
-  });
-  // The parent award's amount covers its subprojects, whether or not the parent names this person.
-  const awards = named.filter(({ award }) => award.subproject_id === null);
-  const subprojectCount = named.length - awards.length;
-
-  const amountOf = (held: readonly NamedAward[]) => aggregate(held).totals.total_award_amount;
-  const groupsBy = (dimension: Dimension) =>
-    aggregate(awards, [dimension]).breakdowns.flatMap(({ groups }) => groups);
-  const projects = [...Map.groupBy(awards, ({ award }) => award.project_key)]
-    .map(([key, held]) => toProject(key, held))
-    .sort(latestProjectFirst);
-
   const guidance: string[] = [];
-  if (awards.length === 0) {
+  if (figures.totals === null) {
     guidance.push(
       'RePORTER names this person only on subprojects, whose money is inside their parent awards, so there are no totals.',
     );
   }
-  if (subprojectCount > 0) {
+  if (figures.subproject_award_years > 0) {
     guidance.push(
-      `Subprojects that name this person (${countOfAwardYears(subprojectCount)}) are in no figure here. To list them, call ${howToList(profileId)}.`,
+      `Subprojects that name this person (${countOfAwardYears(figures.subproject_award_years)}) are in no figure here. To list them, call ${howToList}.`,
     );
   }
-  return {
-    guidance,
-    portfolio: {
-      investigator,
-      totals:
-        awards.length === 0
-          ? null
-          : {
-              ...aggregate(awards).totals,
-              contact_pi_amount: amountOf(awards.filter(({ isContact }) => isContact)),
-              other_role_amount: amountOf(awards.filter(({ isContact }) => !isContact)),
-            },
-      projects,
-      project_count: projects.length,
-      by_administering_ic: groupsBy('administering_ic'),
-      by_fiscal_year: groupsBy('fiscal_year'),
-      co_investigators: coInvestigatorsOf(profileId, awards),
-      subproject_award_years: subprojectCount,
-      publication_links: await countLinks(awards, call),
-    },
-  };
+  return guidance;
 }
 
 /** What the name search leaves uncertain, whatever it found. */
@@ -496,22 +264,45 @@ function howToSeeTheRest(shown: number): string {
     : `No call lists more than ${MAX_CANDIDATES}, so add a first name, org_name, or fiscal_years to reach the others.`;
 }
 
+/** What the one person has on file, and what each of the others lacks there. */
+function decidingFacts({ name, settledBy }: NameSearch): { has: string; lacks: string } {
+  const suffix = `"${name.suffix}"`;
+  if (settledBy.length > 1) {
+    return { has: `both initials and ${suffix}`, lacks: 'only part of that on file' };
+  }
+  return settledBy.includes('suffix')
+    ? { has: suffix, lacks: `no ${suffix} on file` }
+    : { has: 'both initials', lacks: 'no middle name on file' };
+}
+
 /** How sure the step from a name to `only` is, and what the portfolio covers beyond the search. `shown` is how many candidates are listed. */
 function resolutionGuidance(search: NameSearch, only: Candidate, shown: number): string[] {
-  const { candidates, query } = search;
+  const { candidates, name, query } = search;
   const others = candidates.length - 1;
   const narrowing = [
     ...(query.orgName ? ['org_name'] : []),
     ...(query.fiscalYears ? ['fiscal_years'] : []),
   ];
+  // Initials and a suffix that isn't on file fit a name without being in it.
+  const fit =
+    name.initials || name.leftOut.length > 0 ? 'fits it in part' : 'contains every part of it';
   const guidance: string[] = [];
-  if (only.name_match === 'partial') {
+  if (only.name_match === 'partial' && others > 0) {
+    const { has, lacks } = decidingFacts(search);
     guidance.push(
-      `No investigator is named exactly "${query.name}". This is the only one whose name contains every part of it, so check that it is the person meant.`,
+      `No investigator is named exactly "${name.compared}". This is the only one with ${has} on file, so check that it is the person meant. ${
+        shown < candidates.length
+          ? `${others} ${others === 1 ? 'other has' : 'others have'} ${lacks} and can be meant too, and candidates lists ${shown - 1} of them. ${howToSeeTheRest(shown)}`
+          : `candidates also lists ${others} with ${lacks}, who can be meant too.`
+      }`,
+    );
+  } else if (only.name_match === 'partial') {
+    guidance.push(
+      `No investigator is named exactly "${name.compared}". This is the only one whose name ${fit}, so check that it is the person meant.`,
     );
   } else if (others > 0) {
     guidance.push(
-      `This is the only investigator named exactly "${query.name}". ${
+      `This is the only investigator named exactly "${name.compared}". ${
         shown < candidates.length
           ? `${others} ${others === 1 ? 'other matches' : 'others match'} in part, and candidates lists ${shown - 1} of them. ${howToSeeTheRest(shown)}`
           : `candidates also lists ${others} whose name matches in part.`
@@ -596,10 +387,10 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
           "NIH's id for the person, which is the profile_id of a candidate here or of an investigator on a search row. Send either this or pi_name.",
         ),
       pi_name: optionalText(
-        '"Last, First" is best. "First Last" or a last name alone also works. It finds longer names that contain these parts too. Send either this or pi_profile_id.',
+        '"Last, First" is best. "First Last", a last name alone, or a last name with initials ("Doudna JA") also works. Titles, degrees, and suffixes such as Jr are left out of the search. It finds longer names that contain these parts too. Send either this or pi_profile_id.',
       ),
       org_name: optionalText(
-        "Narrows a name search to awards of this organization, which is where the contact investigator works. Use RePORTER's name for it, or leading parts of its words. Not allowed with pi_profile_id.",
+        "Narrows a name search to awards of this organization, which is where the contact investigator works. Use RePORTER's name for it, or leading parts of its words. A full name can match other institutions too: Washington University also finds the University of Washington. Not allowed with pi_profile_id.",
       ),
       fiscal_years: optionalList(z.number().int().min(1985), {
         max: 50,
@@ -715,7 +506,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         severity: 'notice',
         when: 'org_name or fiscal_years was given with pi_profile_id.',
         recovery:
-          'Drop org_name and fiscal_years when sending pi_profile_id. For a filtered view use nihreporter_search_projects with pi_profile_ids.',
+          'Drop org_name and fiscal_years when sending pi_profile_id. For filtered rows use nihreporter_search_projects with pi_profile_ids, and for filtered totals nihreporter_analyze_funding with pi_profile_ids.',
       },
       ...UPSTREAM_ERRORS,
     ],
@@ -724,9 +515,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       const call = createCallBudget(ctx);
       const candidateCount = candidateLimit.apply(input.candidate_limit, ctx, NAME);
       const projectCount = projectLimit.apply(input.project_limit, ctx, NAME);
-      ctx.enrich({
-        clamped: [candidateCount.clamped, projectCount.clamped].filter((cut) => cut !== null),
-      });
+      ctx.enrich({ clamped: [...candidateCount.clamped, ...projectCount.clamped] });
 
       const { fiscal_years, org_name, pi_name, pi_profile_id } = input;
       if ((pi_name === undefined) === (pi_profile_id === undefined)) {
@@ -756,10 +545,10 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         const isMiss = search.complete && search.candidates.length === 0;
         return {
           status: isMiss ? ('not_found' as const) : ('ambiguous' as const),
-          guidance: (isMiss
-            ? missGuidance(search)
-            : ambiguityGuidance(search, found.candidates.length)
-          ).join(' '),
+          guidance: [
+            ...nameNotes(search.name, { isCompared: true }),
+            ...(isMiss ? missGuidance(search) : ambiguityGuidance(search, found.candidates.length)),
+          ].join(' '),
           ...found,
           ...NO_PORTFOLIO,
           truncated: candidatesCut,
@@ -777,19 +566,32 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         };
       }
 
-      const { portfolio } = read;
+      const { figures, investigator } = read;
       const guidance = [
-        ...(search?.only ? resolutionGuidance(search, search.only, found.candidates.length) : []),
-        ...read.guidance,
+        ...(search?.only
+          ? [
+              ...nameNotes(search.name, { isCompared: true }),
+              ...resolutionGuidance(search, search.only, found.candidates.length),
+            ]
+          : []),
+        ...coverageGuidance(read),
       ];
-      const projects = portfolio.projects.slice(0, projectCount.value);
-      return {
+      const answer = {
         status: 'resolved' as const,
         guidance: guidance.length > 0 ? guidance.join(' ') : null,
         ...found,
-        ...portfolio,
+        ...NO_PORTFOLIO,
+        investigator,
+        truncated: candidatesCut,
+      };
+      if (figures === null) return answer;
+      const projects = figures.projects.slice(0, projectCount.value);
+      return {
+        ...answer,
+        ...figures,
         projects,
-        truncated: candidatesCut || projects.length < portfolio.projects.length,
+        project_count: figures.projects.length,
+        truncated: candidatesCut || projects.length < figures.projects.length,
       };
     },
 

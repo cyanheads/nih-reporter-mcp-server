@@ -15,6 +15,7 @@ import {
   latestFirst,
   toAwardRow,
 } from '@/services/funding/award-row.js';
+import { profileIdsOn } from '@/services/funding/cohort-reader.js';
 import { type CallBudget, createCallBudget } from '@/services/reporter/call-budget.js';
 import {
   getReporterService,
@@ -45,10 +46,7 @@ const MAX_HISTORY_PAGES = 4;
 /** How many longer numbers to name when a contract number is found only as the start of others. */
 const MAX_NAMED_NUMBERS = 5;
 
-const HISTORY_FIELDS = [
-  ...AWARD_ROW_FIELDS,
-  ...includeFields(['budget_start', 'principal_investigators']),
-];
+const HISTORY_FIELDS = [...AWARD_ROW_FIELDS, ...includeFields(['principal_investigators'])];
 
 const SUBPROJECT_FIELDS = includeFields(['award_amount', 'project_title', 'subproject_id']);
 
@@ -81,6 +79,7 @@ const historyItemSchema = projectRecordSchema
     project_num: true,
     award_type: true,
     award_amount: true,
+    is_multiyear: true,
     is_active: true,
     budget_start: true,
     budget_end: true,
@@ -154,7 +153,10 @@ type Subprojects = z.infer<typeof subprojectsSchema>;
 type Publications = z.infer<typeof publicationsSchema>;
 
 /** The award a history is read for: a grant across its years, or one exact number. */
-type Family = Exclude<ProjectId, { kind: 'appl_id' }>;
+type Family = Extract<ProjectId, { kind: 'grant' } | { kind: 'other' }>;
+
+/** Every award-year that a number finds. */
+type AwardYears = Pick<History, 'complete' | 'total'> & { rows: UpstreamProject[] };
 
 interface History {
   /** False when the set was too large to read whole. */
@@ -171,11 +173,13 @@ const NO_HISTORY: History = { complete: true, others: [], own: [], total: 0 };
 interface Located {
   /** Undefined on a miss. */
   award: UpstreamProject | undefined;
-  /** Null when there is no number to read a history by. */
+  /** Null when there is no number to read a history by, or several grants have the one asked for. */
   family: Family | null;
   history: History;
   /** Whether `award` is the one asked for, and not the latest in its place. */
   isExact: boolean;
+  /** Number the history is read by. For one without an activity code that no grant has, the number looked up. */
+  resolvedAs: string | null;
 }
 
 /** The number every row of the award carries. */
@@ -215,18 +219,13 @@ async function readRecord(applId: number, call: CallBudget): Promise<UpstreamPro
 }
 
 /**
- * Reads every award-year of `family`, subprojects aside. A grant is looked up by institute and serial number,
- * which also finds it under other activity codes. Any other number is picked out of those that open like it.
+ * Reads every award-year whose number starts with `number`, or does from its institute code on. The source has a
+ * filter by institute and serial number too, but it never finds a contract.
  */
-async function readHistory(family: Family, call: CallBudget): Promise<History> {
+async function readAwardYears(number: string, call: CallBudget): Promise<AwardYears> {
   const { complete, rows, stoppedBy, total } = await getReporterService().readAllProjects(
     {
-      criteria: {
-        ...(family.kind === 'grant'
-          ? { project_num_split: { ic_code: family.icCode, serial_num: family.serial } }
-          : { project_nums: [openingOf(family.projectNum)] }),
-        exclude_subprojects: true,
-      },
+      criteria: { project_nums: [number], exclude_subprojects: true },
       fields: HISTORY_FIELDS,
       maxPages: MAX_HISTORY_PAGES,
       maxTotal: MAX_HISTORY_PAGES * MAX_PAGE_ROWS,
@@ -234,12 +233,51 @@ async function readHistory(family: Family, call: CallBudget): Promise<History> {
     call,
   );
   if (stoppedBy) throw stoppedBy;
+  return { complete, rows, total };
+}
+
+/** Tells the award-years of `family` from those of the other awards found with them. */
+function historyOf(family: Family, { complete, rows, total }: AwardYears): History {
   const wanted = compact(numberOf(family));
   const field = family.kind === 'grant' ? 'core_project_num' : 'project_num';
   const { others = [], own = [] } = Object.groupBy(rows, (row) =>
     compact(row[field]) === wanted ? 'own' : 'others',
   );
   return { complete, others, own, total };
+}
+
+/**
+ * Reads every award-year of `family`, subprojects aside. A grant is looked up by institute and serial number,
+ * which also finds it under other activity codes. Any other number is picked out of those that open like it.
+ */
+async function readHistory(family: Family, call: CallBudget): Promise<History> {
+  const number =
+    family.kind === 'grant' ? `${family.icCode}${family.serial}` : openingOf(family.projectNum);
+  return historyOf(family, await readAwardYears(number, call));
+}
+
+/** The history of the one grant that has a number without its activity code. None is picked among several. */
+async function readShortHistory(
+  { number }: Extract<ProjectId, { kind: 'short' }>,
+  call: CallBudget,
+): Promise<Pick<Located, 'family' | 'history' | 'resolvedAs'>> {
+  const found = await readAwardYears(number, call);
+  const grants = Map.groupBy(found.rows, (row) => {
+    const family = familyOf(row);
+    return family?.kind === 'grant' && `${family.icCode}${family.serial}` === number
+      ? family.core
+      : null;
+  });
+  grants.delete(null);
+  const [first, ...rest] = [...grants.values()].flatMap(([row]) => (row && familyOf(row)) ?? []);
+  if (first && rest.length === 0) {
+    return { family: first, history: historyOf(first, found), resolvedAs: numberOf(first) };
+  }
+  return {
+    family: null,
+    history: { ...found, others: [...grants.values()].flat(), own: [] },
+    resolvedAs: first ? null : number,
+  };
 }
 
 function newestFirst(a: UpstreamProject, b: UpstreamProject): number {
@@ -259,10 +297,14 @@ async function locate(id: ProjectId, call: CallBudget): Promise<Located> {
       family,
       history: standsAlone ? { ...history, own: [award] } : history,
       isExact: true,
+      resolvedAs: family && numberOf(family),
     };
   }
 
-  const history = await readHistory(id, call);
+  const { family, history, resolvedAs } =
+    id.kind === 'short'
+      ? await readShortHistory(id, call)
+      : { family: id, history: await readHistory(id, call), resolvedAs: numberOf(id) };
   const asked = id.projectNum;
   // By its end, since a number typed without its type digit doesn't say which type it means.
   const named =
@@ -275,7 +317,7 @@ async function locate(id: ProjectId, call: CallBudget): Promise<Located> {
       reason: 'upstream_unavailable',
     });
   }
-  return { award, family: id, history, isExact };
+  return { award, family, history, isExact, resolvedAs };
 }
 
 function toHistoryItem(row: UpstreamProject): HistoryItem {
@@ -286,6 +328,7 @@ function toHistoryItem(row: UpstreamProject): HistoryItem {
     project_num: award.project_num,
     award_type: award.award_type,
     award_amount: award.award_amount,
+    is_multiyear: award.is_multiyear,
     is_active: award.is_active,
     budget_start: award.budget_start,
     budget_end: award.budget_end,
@@ -294,17 +337,9 @@ function toHistoryItem(row: UpstreamProject): HistoryItem {
   };
 }
 
-function profileIdsOf(rows: readonly UpstreamProject[]): Set<number> {
-  return new Set(
-    rows
-      .flatMap((row) => row.principal_investigators ?? [])
-      .flatMap(({ profile_id }) => profile_id ?? []),
-  );
-}
-
 /** Other grants with the same institute and serial number, the latest first. */
 function relatedProjects({ others, own }: History): RelatedProject[] {
-  const ownIds = profileIdsOf(own);
+  const ownIds = profileIdsOn(own);
   const byCore = Map.groupBy(others, (row) => cleanText(row.core_project_num));
   return [...byCore]
     .flatMap(([core, rows]) => {
@@ -312,7 +347,7 @@ function relatedProjects({ others, own }: History): RelatedProject[] {
       if (core === null || !latest) return [];
       const { activity_code, investigators, title } = toProjectRow(latest);
       const years = rows.map((row) => row.fiscal_year);
-      const ids = profileIdsOf(rows);
+      const ids = profileIdsOn(rows);
       return {
         core_project_num: core,
         activity_code,
@@ -370,6 +405,20 @@ async function readPublications(
   };
 }
 
+/** What was corrected or filled in to read the number. A number that lost a digit can be another real grant. */
+function readingNote(id: ProjectId): string[] {
+  return 'note' in id && id.note ? [id.note] : [];
+}
+
+/** How to go on from a number that several grants have. */
+function sharedGuidance(
+  { number }: Extract<ProjectId, { kind: 'short' }>,
+  related: readonly RelatedProject[],
+): string {
+  const grants = allOf.format(related.map(({ core_project_num }) => core_project_num));
+  return `${related.length} grants have the number ${number}: ${grants}. related_projects says what each one is. Send the one you mean whole. To total them together, call nihreporter_analyze_funding with all of them in project_nums.`;
+}
+
 /** What to do about a number with no record. */
 function missGuidance(input: string, family: Family | null, history: History): string {
   const similar = new Set(
@@ -409,7 +458,7 @@ function matchGuidance(
   related: readonly RelatedProject[],
   publications: Publications | null,
 ): string[] {
-  const guidance: string[] = [];
+  const guidance = readingNote(id);
   if (cleanText(award?.subproject_id)) {
     guidance.push(
       history.own.length > 0
@@ -417,9 +466,9 @@ function matchGuidance(
         : `This appl_id is one subproject of a larger award, and RePORTER has no record of that award${family ? ` under ${numberOf(family)}` : ''}, so there is no history to total.`,
     );
   }
-  if (id.kind === 'grant' && id.projectNum !== null && !isExact) {
+  if (family?.kind === 'grant' && id.kind !== 'appl_id' && !isExact && id.projectNum !== null) {
     guidance.push(
-      `RePORTER holds no award numbered ${id.projectNum}, so the latest award of ${id.core} is shown. funding_history lists the others.`,
+      `RePORTER holds no award numbered ${id.projectNum}, so the latest award of ${family.core} is shown. funding_history lists the others.`,
     );
   }
   if (!history.complete) {
@@ -466,6 +515,7 @@ function renderHistory(items: readonly HistoryItem[]): string[] {
       'Award number',
       'Award type',
       'Award amount',
+      'Multiyear',
       'Active',
       'Budget start',
       'Budget end',
@@ -478,6 +528,7 @@ function renderHistory(items: readonly HistoryItem[]): string[] {
       cell(item.project_num),
       cell(item.award_type),
       usd(item.award_amount),
+      yesNo(item.is_multiyear),
       yesNo(item.is_active),
       cell(item.budget_start),
       cell(item.budget_end),
@@ -528,14 +579,14 @@ function renderSubprojects(items: readonly Subproject[]): string[] {
 export function buildGetProjectTool(gates: ToolGates) {
   return tool(NAME, {
     description:
-      'Read one NIH grant or contract in full: abstract, investigators, program officers, study section, costs, its award history across fiscal years, and linked PubMed ids. Accepts a core project number, a full award number, an application id, or a whole contract number.',
+      'Read one NIH grant or contract in full: abstract, investigators, program officers, study section, costs, its award history across fiscal years, and linked PubMed ids. Accepts a core project number, a full award number, an application id, or a whole contract number, and grant numbers the way papers cite them.',
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
     input: z.object({
       project: z
         .string()
         .describe(
-          'A core project number (R01CA240638) for the latest award, an award number (5R01CA240638-03) for that one, or an appl_id (10380906) or its RePORTER page address. A contract number has to be whole, as project_num gives it on a search row.',
+          'A core project number (R01CA240638) for the latest award, an award number (5R01CA240638-03) for that one, or an appl_id (10380906) or its RePORTER page address. The ways papers write a grant work too, such as NIH R01 CA-240638, P30 CA16042, or CA240638 without its activity code. A contract number has to be whole, as project_num gives it on a search row.',
         ),
       include_subprojects: z
         .boolean()
@@ -560,15 +611,15 @@ export function buildGetProjectTool(gates: ToolGates) {
         .object({
           input: z.string().describe('Project as given.'),
           kind: z
-            .enum(['appl_id', 'grant', 'other'])
+            .enum(['appl_id', 'grant', 'short', 'other'])
             .describe(
-              'What it was read as. other is a contract or another number outside the grant format.',
+              'What it was read as. short is a grant number without its activity code, and other is a contract or another number outside the grant format. An older contract numbered like a grant is read as one.',
             ),
           resolved_as: z
             .string()
             .nullable()
             .describe(
-              'Number that funding_history and totals cover: the core project number of a grant, or the whole number of any other award. Null when an appl_id has no record.',
+              'Number that funding_history and totals cover: the core project number of a grant, or the whole number of any other award. On a miss, the number looked up. Null when an appl_id has no record, and when several grants have a short number.',
             ),
         })
         .describe('How the input was read.'),
@@ -592,7 +643,7 @@ export function buildGetProjectTool(gates: ToolGates) {
       related_projects: z
         .array(relatedProjectSchema)
         .describe(
-          'Other grants with the same institute and serial number, which funding_history and totals leave out. A grant keeps its serial number when its activity code changes, as from K99 to R00. Always empty for a contract.',
+          'Other grants with the same institute and serial number, which funding_history and totals leave out. When several have a short number, all of them. A grant keeps its serial number when its activity code changes, as from K99 to R00, but an unrelated grant or older contract can have it too. Always empty for a number outside the grant format.',
         ),
       subprojects: subprojectsSchema
         .nullable()
@@ -623,9 +674,9 @@ export function buildGetProjectTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'The value is not an award number, a core project number, a contract number, or an appl_id.',
+        when: 'The value is not an award number, a core project number, a contract number, or an appl_id, or it holds more than one.',
         recovery:
-          'Send a full core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
+          'Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
       },
       ...UPSTREAM_ERRORS,
     ],
@@ -634,9 +685,7 @@ export function buildGetProjectTool(gates: ToolGates) {
       const call = createCallBudget(ctx);
       const subprojectCount = subprojectLimit.apply(input.subproject_limit, ctx, NAME);
       const publicationCount = publicationLimit.apply(input.publication_limit, ctx, NAME);
-      ctx.enrich({
-        clamped: [subprojectCount.clamped, publicationCount.clamped].filter((cut) => cut !== null),
-      });
+      ctx.enrich({ clamped: [...subprojectCount.clamped, ...publicationCount.clamped] });
 
       const given = input.project.trim();
       const id = parseProjectId(given);
@@ -652,13 +701,18 @@ export function buildGetProjectTool(gates: ToolGates) {
       const query = {
         input: given,
         kind: id.kind,
-        resolved_as: family ? numberOf(family) : null,
+        resolved_as: located.resolvedAs,
       };
-      const related = family?.kind === 'grant' ? relatedProjects(history) : [];
+      const related =
+        family?.kind === 'grant' || id.kind === 'short' ? relatedProjects(history) : [];
       if (!award) {
+        const isShared = id.kind === 'short' && related.length > 0;
+        const guidance = isShared
+          ? sharedGuidance(id, related)
+          : missGuidance(given, family, history);
         return {
           found: false,
-          guidance: missGuidance(given, family, history),
+          guidance: [...readingNote(id), guidance].join(' '),
           query,
           record_match: null,
           project: null,

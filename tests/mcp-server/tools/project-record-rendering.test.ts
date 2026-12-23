@@ -187,6 +187,12 @@ describe.each(OUTPUTS)('$output', ({ value: full, textOf, accepts }) => {
     expect(text).not.toContain('2,023');
   });
 
+  it('says of an award whether it is a multi-year one, or that nobody said', () => {
+    const says = (is_multiyear: boolean | null) =>
+      labelledValues(textOf({ ...full, is_multiyear }))['Multiyear award'];
+    expect([true, false, null].map(says)).toEqual(['yes', 'no', 'not reported']);
+  });
+
   it('tells $0 and an ended award from missing values', () => {
     const text = textOf({ ...full, award_amount: 0, is_active: false });
     expect(text).toMatch(/\$0(?![\d,.])/);
@@ -203,6 +209,7 @@ describe('labels', () => {
     'Subproject id': '5417',
     'Fiscal year': '2023',
     'Award amount': '$1,234,567',
+    'Multiyear award': 'no',
     Active: 'yes',
     'Activity code': 'P30',
     'Award type': '5',
@@ -215,11 +222,14 @@ describe('labels', () => {
     State: 'ME',
     Country: 'UNITED STATES',
     'IPF code': '9900077',
+    'Type code': '20',
+    'Type name': 'Research Institutes',
     UEI: 'ZZTESTUEI077',
     Agency: 'NIH',
     'Administering IC': 'NIA (code AG, name National Institute on Aging)',
     'Project start': '2011-04-02',
     'Project end': '2026-03-30',
+    'Budget start': '2023-04-01',
     'Budget end': '2024-03-31',
     'Opportunity number': 'PAR-00-077',
     'Study section': 'TIDE (name Tidal Studies Study Section[TIDE])',
@@ -240,7 +250,6 @@ describe('labels', () => {
       Funders:
         'NIAAA (name NATIONAL INSTITUTE ON ALCOHOL ABUSE AND ALCOHOLISM, fiscal year 2023) $1,000,000; NCI (name NATIONAL CANCER INSTITUTE, fiscal year 2022) $234,567',
       'Award notice': '2023-03-09',
-      'Budget start': '2023-04-01',
       'Added to RePORTER': '2023-03-12',
       'Congressional district': 'ME-01',
       'Assistance listing': '93.866',
@@ -250,17 +259,17 @@ describe('labels', () => {
 });
 
 describe('the emptiest award-year', () => {
-  it('names every one of the 22 fields a project row can lack', () => {
+  it('names every one of the 24 fields a project row can lack', () => {
     const text = renderProjectRow(toProjectRow(EMPTY)).join('\n');
-    expect(countOf(text, 'not reported')).toBe(22);
+    expect(countOf(text, 'not reported')).toBe(24);
     expect(text).toContain('10990078');
     expect(text).toContain('1990');
     expect(text).not.toMatch(/\bnull\b|undefined|NaN|\$0/);
   });
 
-  it('names every one of the 32 fields a full record can lack', () => {
+  it('names every one of the 33 fields a full record can lack', () => {
     const text = renderProjectRecord(toProjectRecord(EMPTY)).join('\n');
-    expect(countOf(text, 'not reported')).toBe(32);
+    expect(countOf(text, 'not reported')).toBe(33);
     expect(text).not.toMatch(/\bnull\b|undefined|NaN|\$0/);
   });
 

@@ -34,12 +34,17 @@ const anyRow: fc.Arbitrary<AwardRow> = fc
       srg_code: oneOf(null, 'TIDE', 'ZRG1'),
     }),
     is_active: oneOf(null, false, true),
+    multiyear_award_flag: oneOf(null, 'N', 'Y'),
     organization: fc.record({
       dept_type: oneOf(null, 'NONE', 'ZOOLOGY'),
       org_country: oneOf(null, 'NEW ZEALAND', 'UNITED STATES'),
       org_ipf_code: oneOf(null, '9900001', '9900077'),
       org_name: oneOf(null, 'WESTERMOOR COLLEGE', 'WESTERMOOR UNIVERSITY'),
       org_state: oneOf(null, 'ME', 'MN'),
+    }),
+    organization_type: fc.record({
+      code: oneOf(null, '10', 'NP'),
+      name: oneOf(null, 'SCHOOLS OF MEDICINE', 'Unavailable'),
     }),
     project_num: oneOf(null, '5P30CA900010-10', '5P30CA900010-11', '75N99900D00001-0-1'),
     subproject_id: oneOf(null, null, '0001', '0002'),
@@ -107,6 +112,43 @@ describe('aggregateAwards, for any rows', () => {
         for (const { dimension, groups } of breakdowns) {
           expect(amountIn(groups), dimension).toBe(amountIn([totals]));
         }
+      }),
+    );
+  });
+
+  it('splits what multi-year awards are worth between the groups of every dimension', () => {
+    const worth = (figures: readonly { multiyear_award_amount: number | null }[]) =>
+      figures.reduce((sum, figure) => sum + (figure.multiyear_award_amount ?? 0), 0);
+    const known = award({
+      appl_id: 99,
+      award_amount: 5,
+      multiyear_award_flag: 'Y',
+      project_num: '5R01CA900001-03',
+    });
+    fc.assert(
+      fc.property(anyRows, (rows) => {
+        const { breakdowns, totals } = aggregateAwards([...rows, known], DIMENSIONS);
+        expect(worth([totals])).toBe(worth([aggregateAwards(rows, []).totals]) + 5);
+        for (const { dimension, groups } of breakdowns) {
+          expect(worth(groups), dimension).toBe(worth([totals]));
+        }
+      }),
+    );
+  });
+
+  it('counts each award-year as multi-year, not multi-year, or unknown, and is silent only when all are unknown', () => {
+    fc.assert(
+      fc.property(anyRows, (rows) => {
+        const { totals } = aggregateAwards(rows, []);
+        const unmarked = aggregateAwards(
+          rows.map((row) => ({ ...row, is_multiyear: null })),
+          [],
+        ).totals;
+        const { award_years, multiyear_award_years, multiyear_unknown_award_years } = totals;
+        const known = award_years - multiyear_unknown_award_years;
+        expect(multiyear_award_years === null).toBe(known === 0);
+        expect(multiyear_award_years ?? 0).toBeLessThanOrEqual(known);
+        expect(unmarked.multiyear_unknown_award_years).toBe(award_years);
       }),
     );
   });

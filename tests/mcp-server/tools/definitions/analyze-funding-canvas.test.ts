@@ -9,7 +9,8 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { getCanvas, setCanvas } from '@/services/canvas-accessor.js';
 import { getFundingStore } from '@/services/funding/funding-store.js';
-import { fundedRow, fundedRows } from '../../../fixtures/funded-rows.js';
+import { fundedRow, fundedRows, subprojectRow } from '../../../fixtures/funded-rows.js';
+import { organization, person } from '../../../fixtures/lookup-rows.js';
 import {
   liveCanvases,
   skip,
@@ -29,6 +30,7 @@ import {
   runSql,
   servedBy,
 } from '../../../helpers/funding-tools.js';
+import { serve } from '../../../helpers/nih-source.js';
 
 useCanvas();
 const nih = useFakeNih({ requestIntervalMs: 0 });
@@ -98,20 +100,6 @@ describe('where every canvas is taken', () => {
     await takeTheOnlyCanvas();
     nih.projects(fundedRows(2001, 12, 10));
     expectUnstaged(await analyze({ fiscal_years: [2023] }), /as many live canvases as it can hold/);
-  });
-
-  it('a cohort that needs one is refused after one page', async () => {
-    await takeTheOnlyCanvas();
-    nih.projects(fundedRows(2001, 5001, 10));
-    const error = await failureOf(tools.analyze, { fiscal_years: [2023] });
-    const hint =
-      'Reuse a canvas_id you already hold, or retry later. Cohorts up to 5,000 rows need no canvas in nihreporter_analyze_funding.';
-    expect(error).toMatchObject({
-      code: JsonRpcErrorCode.RateLimited,
-      data: { reason: 'canvas_capacity_exhausted', recovery: { hint } },
-    });
-    expect(error.text).toContain(hint);
-    expect(nih.requests).toHaveLength(2);
   });
 
   it('the canvas that is there takes another cohort', async () => {
@@ -254,20 +242,19 @@ describe('a canvas that goes while a call is under way', () => {
     );
   });
 
-  it('ends a cohort too large for one call after its first page', async () => {
+  it('ends a cohort whose read is cut short after it went', async () => {
     const canvas_id = await stageTwoRows();
+    stopClock();
     const service = getCanvas();
-    const rows = fundedRows(2001, 5001, 10);
+    const rows = fundedRows(2001, 1200, 10);
     nih.projects((request) => {
       if (request.body.limit < 500) void service?.drop(canvas_id, createMockContext());
+      else spendCall();
       return pageOf(rows, request);
     });
-    const sent = nih.requests.length;
     expect(await failureOf(tools.analyze, { canvas_id, study_sections: ['QQQQ'] })).toMatchObject(
       NOT_FOUND,
     );
-    // The check of the study section, and one page.
-    expect(nih.requests).toHaveLength(sent + 2);
   });
 
   it('costs a complete cohort nothing but its staging when it goes while its rows are read back', async () => {
@@ -312,5 +299,113 @@ describe('a canvas of its own', () => {
     const error = await failureOf(tools.analyze, FY2024);
     expect(error.data.reason).toBe('upstream_rejected');
     expect(liveCanvases()).toBe(0);
+  });
+});
+
+describe('a cohort of investigators', () => {
+  const named = (id: number) => ({
+    principal_investigators: [person('Wren', 'Tolliver', id)],
+  });
+  /** What a canvas can still say of a cohort that names nobody once it is staged. */
+  const NOTICE =
+    '"WESTERMOOR" matches 2 organizations: WESTERMOOR COLLEGE (599 award-years) and WESTERMOOR UNIVERSITY (1). To keep only some of them, send their full names in org_names with org_match "exact". 1 award-year carries no published amount and is not in the total. Subprojects that name these investigators are not counted (1 award-year), as in nihreporter_get_pi_portfolio. To list them, call nihreporter_search_projects with the same filters and include_subprojects true.';
+  const GROUP = { org_names: ['WESTERMOOR'], pi_profile_ids: [701, 799] };
+  const parents = [
+    fundedRow(1001, null, {
+      ...named(701),
+      organization: organization('WESTERMOOR UNIVERSITY', '1'),
+    }),
+    ...fundedRows(1002, 599, 10, {
+      ...named(701),
+      organization: organization('WESTERMOOR COLLEGE', '2'),
+    }),
+  ];
+  const rows = [
+    ...parents,
+    subprojectRow(3001, 5, {
+      ...named(701),
+      organization: organization('WESTERMOOR COLLEGE', '2'),
+    }),
+  ];
+  const NOT_NAMED = 'No award in this set names profile id 799.';
+  const UNNAMED_799 = [{ filter: 'pi_profile_ids', value: '799' }];
+  const asked = () =>
+    nih.requests.map(({ body }) => (body.criteria.sub_project_only ? 'count' : body.offset));
+
+  /** Leaves the cohort on a canvas with 500 of its 600 awards read. */
+  const readOnePage = async () => {
+    stopClock();
+    nih.projects((request) => {
+      spendCall();
+      return pageOf(parents, request);
+    });
+    const answer = await analyze(GROUP);
+    expect(answer.cohort).toMatchObject({ complete: false, read_rows: 500 });
+    expect(answer.unmatched_values).toBeNull();
+    expect(answer.notice).not.toMatch(/profile id|organizations|Subprojects/);
+    return canvasOf(answer);
+  };
+
+  it('has its ids checked by the call that reads it, and not when it comes from the canvas', async () => {
+    serve(nih, { projects: rows });
+    const read = await analyze(GROUP);
+    expect(read.unmatched_values).toEqual(UNNAMED_799);
+    expect(read.notice).toMatch(new RegExp(`^${NOT_NAMED} .*2 organizations: `));
+
+    const again = await analyze({ ...GROUP, canvas_id: canvasOf(read) });
+    expect(again.totals).toEqual(read.totals);
+    expect(again.unmatched_values).toBeNull();
+    expect(again.text).toContain('**Values found on no award in the set:** not checked');
+    expect(again.notice).toBe(NOTICE);
+    // The count of a minute ago is in the cache.
+    expect(asked()).toEqual([0, 500, 'count']);
+  });
+
+  it('has them checked by no call when it took two, and the rest is said all the same', async () => {
+    const canvas_id = await readOnePage();
+    serve(nih, { projects: rows });
+    const answer = await analyze({ ...GROUP, canvas_id });
+    expect(answer.cohort).toMatchObject({ complete: true, read_rows: 600 });
+    expect(answer.unmatched_values).toBeNull();
+    expect(answer.notice).toBe(NOTICE);
+    // Nothing was counted before the cohort was complete.
+    expect(asked()).toEqual([0, 499, 'count']);
+  });
+
+  it('has them checked again by a call that starts over', async () => {
+    const canvas_id = await readOnePage();
+    // NIH has added an award since, so what was staged no longer fits.
+    serve(nih, { projects: [...parents, fundedRow(9001, 7, { ...parents[1], appl_id: 9001 })] });
+    const again = await analyze({ ...GROUP, canvas_id });
+    expect(again.cohort).toMatchObject({ complete: true, matched_rows: 601 });
+    expect(again.unmatched_values).toEqual(UNNAMED_799);
+    expect(again.notice).toMatch(
+      /^NIH changed this set .* No award in this set names profile id 799\./,
+    );
+  });
+
+  it('adds up with another cohort on its canvas, an award in both counted once', async () => {
+    serve(nih, {
+      projects: [
+        fundedRow(1001, 100, { ...named(701), fiscal_year: 2024 }),
+        fundedRow(1002, 250, { ...named(701), fiscal_year: 2023 }),
+        fundedRow(1003, 400, { ...named(702), fiscal_year: 2024 }),
+      ],
+    });
+    const canvas_id = canvasOf(await analyze({ fact_limit: 0, pi_profile_ids: [701] }));
+    const other = await analyze({ ...FY2024, canvas_id });
+    expect(other.totals).toMatchObject({ award_years: 2, total_award_amount: 500 });
+    expect(other.unmatched_values).toEqual([]);
+    expect(other.staged?.combined_totals).toMatchObject({
+      award_years: 3,
+      total_award_amount: 750,
+    });
+    expect(
+      await rowsOf(canvas_id, "SELECT filters FROM cohorts WHERE filters LIKE '%701%'"),
+    ).toHaveLength(1);
+    const columns = (await describeCanvas(canvas_id)).tables.flatMap((table) =>
+      table.columns.map(({ name }) => name),
+    );
+    expect(columns.filter((name) => /investigator|profile|\bpi_/.test(name))).toEqual([]);
   });
 });

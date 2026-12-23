@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { grantYear, organization } from '../../../fixtures/lookup-rows.js';
+import { grantYear, organization, person } from '../../../fixtures/lookup-rows.js';
 import { projectRow, projectRows } from '../../../fixtures/source-rows.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
@@ -154,7 +154,7 @@ describe('values that matched nothing', () => {
       { filter: 'project_nums', value: 'R01CA999999' },
     ]);
     expect(notice).toBe(
-      'Nothing in this set matches "OREGANO COAST", "R01CA999999". Check the spelling, or search one distinctive word alone.',
+      'Nothing in this set matches "OREGANO COAST", "R01CA999999". Any other filter may have left its awards out. Otherwise check the spelling, and for an organization search one distinctive word of its name alone.',
     );
   });
 
@@ -170,6 +170,125 @@ describe('values that matched nothing', () => {
     expect(unmatched_values).toBeNull();
     expect(text).toContain('**Values found on no award in the set:** not checked');
     expect(notice ?? '').not.toContain('Nothing in this set matches');
+  });
+});
+
+describe('profile ids that no award names', () => {
+  const rows = [
+    projectRow({
+      principal_investigators: [
+        person('Wren', 'Tolliver', 701),
+        person('Isolde', 'Quarrowby', 702, { isContact: false }),
+        person('Ambrose', 'Tilliver', null, { isContact: false }),
+      ],
+    }),
+    projectRow({ appl_id: 10_000_002, principal_investigators: null }),
+  ];
+  const NOT_NAMED = (where: string) =>
+    `No award in this set names profile id 799. RePORTER may name the person only ${where}, or may not hold the id.`;
+
+  it.each([
+    { include_subprojects: false, says: NOT_NAMED('on subprojects or outside any other filter') },
+    { include_subprojects: true, says: NOT_NAMED('outside any other filter') },
+  ])(
+    'are named beside the rows of the others, with include_subprojects $include_subprojects',
+    async ({ include_subprojects, says }) => {
+      nih.projects(rows);
+      const { notice, text, unmatched_values } = await search({
+        include_subprojects,
+        pi_profile_ids: [702, 799],
+      });
+      expect(unmatched_values).toEqual([{ filter: 'pi_profile_ids', value: '799' }]);
+      expect(notice?.startsWith(says)).toBe(true);
+      expect(text).toContain('pi_profile_ids: "799"');
+      expect(nih.requests).toHaveLength(1);
+    },
+  );
+
+  it('are nobody when each is on some row', async () => {
+    nih.projects(rows);
+    const { notice, unmatched_values } = await search({ pi_profile_ids: [702, 701] });
+    expect({ notice, unmatched_values }).toEqual({ notice: undefined, unmatched_values: [] });
+  });
+
+  it('are not claimed from a page that is not the whole set', async () => {
+    nih.projects(rows);
+    const { notice, unmatched_values } = await search({ limit: 1, pi_profile_ids: [799] });
+    expect({ notice, unmatched_values }).toEqual({ notice: undefined, unmatched_values: null });
+  });
+});
+
+describe('an organization name that finds several organizations', () => {
+  const HOW_TO_CHOOSE =
+    'To keep only some of them, send their full names in org_names with org_match "exact".';
+  const at = (...names: string[]) =>
+    names.map((name, index) =>
+      projectRow({ appl_id: 10_000_001 + index, organization: organization(name, String(index)) }),
+    );
+  const searchFor = (org_names: string[], page: object = {}) =>
+    search({ org_names, sort_order: 'asc', ...page });
+
+  it('is said to, with the rows of each when the page holds the whole set', async () => {
+    nih.projects(
+      at('UNIVERSITY OF WESTERMOOR', 'WESTERMOOR UNIVERSITY', 'UNIVERSITY OF WESTERMOOR'),
+    );
+    const { notice, text } = await searchFor(['Westermoor University']);
+    expect(notice).toBe(
+      `"Westermoor University" matches 2 organizations: UNIVERSITY OF WESTERMOOR (2 award-years) and WESTERMOOR UNIVERSITY (1). One of them has exactly that name. ${HOW_TO_CHOOSE}`,
+    );
+    expect(text).toContain(notice);
+    expect(nih.requests).toHaveLength(1);
+  });
+
+  it('is said of the page alone, without counts, when there are other pages', async () => {
+    const rows = at(
+      ...['WESTERMOOR UNIVERSITY', 'UNIVERSITY OF WESTERMOOR', 'WESTERMOOR UNIVERSITY'],
+      ...['WESTERMOOR STATE UNIVERSITY', 'WESTERMOOR STATE UNIVERSITY'],
+    );
+    nih.projects(rows);
+    const first = await searchFor(['Westermoor University'], { limit: 3 });
+    expect(first.notice).toBe(
+      `On this page alone, "Westermoor University" matches 2 organizations: WESTERMOOR UNIVERSITY and UNIVERSITY OF WESTERMOOR. One of them has exactly that name. ${HOW_TO_CHOOSE}`,
+    );
+    const last = await searchFor(['Westermoor University'], { limit: 3, offset: 1 });
+    expect(last.notice).toContain('matches 3 organizations: ');
+    // One name on a page says nothing about the rest of the set.
+    const end = await searchFor(['Westermoor University'], { offset: 3 });
+    expect(end.projects).toHaveLength(2);
+    expect(end.notice).toBeUndefined();
+  });
+
+  it('says where the names are that a long list leaves out', async () => {
+    const names = Array.from({ length: 12 }, (_, index) => `GULLHAVEN CENTER ${index + 10}`);
+    nih.projects(at(...names));
+    const whole = await searchFor(['GULLHAVEN'], { limit: 12 });
+    expect(whole.notice).toBe(
+      `"GULLHAVEN" matches 12 organizations: GULLHAVEN CENTER 10 (1 award-year), GULLHAVEN CENTER 11 (1), GULLHAVEN CENTER 12 (1), GULLHAVEN CENTER 13 (1), GULLHAVEN CENTER 14 (1), GULLHAVEN CENTER 15 (1), GULLHAVEN CENTER 16 (1), GULLHAVEN CENTER 17 (1), GULLHAVEN CENTER 18 (1), GULLHAVEN CENTER 19 (1), and 2 more. organization on the rows names them all. ${HOW_TO_CHOOSE}`,
+    );
+    const page = await searchFor(['GULLHAVEN'], { limit: 11 });
+    expect(page.notice).toMatch(/GULLHAVEN CENTER 19, and 1 more\. organization on the rows/);
+  });
+
+  it('is not remarked on when whole names were asked for', async () => {
+    nih.projects(at('WESTERMOOR UNIVERSITY', 'UNIVERSITY OF WESTERMOOR'));
+    const { notice } = await searchFor(['WESTERMOOR UNIVERSITY'], { org_match: 'exact' });
+    expect(notice ?? '').not.toContain('organizations');
+  });
+
+  it('comes right after the values that matched nothing', async () => {
+    nih.projects(at('WESTERMOOR UNIVERSITY', 'UNIVERSITY OF WESTERMOOR'));
+    const { notice } = await searchFor(['WESTERMOOR', 'GULLHAVEN'], {
+      spending_categories: ['132'],
+      text: "Westermoor's",
+    });
+    const starts = [
+      'Nothing in this set matches "GULLHAVEN".',
+      '"WESTERMOOR" matches 2 organizations: ',
+      "RePORTER takes a word with 's ",
+      'NIH puts spending categories ',
+    ].map((start) => notice?.indexOf(start));
+    expect(starts).not.toContain(-1);
+    expect(starts).toEqual(starts.toSorted((a = 0, b = 0) => a - b));
   });
 });
 
@@ -242,6 +361,19 @@ describe('notices', () => {
   it('are silent past the first page in appl_id order', async () => {
     nih.projects(projectRows(3));
     expect((await search({ ...YEAR, limit: 1, offset: 1 })).notice).toBeUndefined();
+  });
+
+  it('put the plain form of a name after the values that matched nothing', async () => {
+    nih.projects([projectRow()]);
+    const { notice } = await search({
+      include_subprojects: true,
+      org_names: ['OREGANO COAST'],
+      text: "Parkinson's",
+      text_operator: 'or',
+    });
+    expect(notice).toBe(
+      `Nothing in this set matches "OREGANO COAST". Any other filter may have left its awards out. Otherwise check the spelling, and for an organization search one distinctive word of its name alone. RePORTER takes a word with 's and the same word without it for two different ones, and text has only the first. To cover both forms of Parkinson's, add Parkinson to text. ${SUBPROJECTS}`,
+    );
   });
 
   it('come together when several apply', async () => {

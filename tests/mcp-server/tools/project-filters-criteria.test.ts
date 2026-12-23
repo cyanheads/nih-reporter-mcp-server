@@ -17,6 +17,7 @@ import { projectRows } from '../../fixtures/source-rows.js';
 import { settle, useFakeClock } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
 import { type FilterInput, filtersFrom, searchWith } from '../../helpers/filters.js';
+import { serve } from '../../helpers/nih-source.js';
 
 useFakeClock();
 const nih = useFakeNih();
@@ -128,6 +129,12 @@ const cases: Case[] = [
     applied: { project_nums: ['R01CA900001', 'P30CA900010'] },
   },
   {
+    name: 'pi_profile_ids',
+    input: { pi_profile_ids: [99_000_001, 99_000_002] },
+    criteria: { pi_profile_ids: [99_000_001, 99_000_002] },
+    applied: { pi_profile_ids: ['99000001', '99000002'] },
+  },
+  {
     name: 'org_names by words',
     input: { org_names: ['Lakehollow', 'WESTERMOOR'] },
     criteria: { org_names: ['Lakehollow', 'WESTERMOOR'] },
@@ -136,7 +143,9 @@ const cases: Case[] = [
   {
     name: 'org_names as whole names',
     input: { org_names: ['WESTERMOOR COLLEGE'], org_match: 'exact' },
-    criteria: { org_names_exact_match: ['WESTERMOOR COLLEGE'] },
+    criteria: {
+      org_names_exact_match: ['WESTERMOOR COLLEGE', 'WESTERMOOR  COLLEGE', 'WESTERMOOR COLLEGE '],
+    },
     applied: { org_names: ['WESTERMOOR COLLEGE'], org_match: ['exact'] },
   },
   {
@@ -249,6 +258,33 @@ describe('one filter alone', () => {
     expect(await run({ org_countries: ['New Zealand'] })).toEqual({
       applied: { org_countries: ['NEW ZEALAND'] },
       criteria: { org_countries: ['NEW ZEALAND'] },
+    });
+  });
+});
+
+describe('grant numbers without their activity code', () => {
+  /** What the search itself sent and reported, after the lookup. */
+  const searchFor = async (project_nums: string[]) => {
+    serve(nih, { projects: projectRows(3) });
+    const { applied } = await settle(searchWith({ project_nums }));
+    return { applied, sent: nih.requests.map(({ body }) => body.criteria.project_nums) };
+  };
+
+  it('are sent as the grants they belong to', async () => {
+    expect(await searchFor(['CA900001'])).toEqual({
+      applied: [{ filter: 'project_nums', values: ['R01CA900001'] }],
+      sent: [['CA900001'], ['R01CA900001']],
+    });
+  });
+
+  // Left out, they would leave no criterion, and the source answers that with every award it has.
+  it('stay in the request when none of them is on record', async () => {
+    expect(await searchFor(['CA900008', 'CA90009'])).toEqual({
+      applied: [{ filter: 'project_nums', values: ['CA900008', 'CA090009'] }],
+      sent: [
+        ['CA900008', 'CA090009'],
+        ['CA900008', 'CA090009'],
+      ],
     });
   });
 });

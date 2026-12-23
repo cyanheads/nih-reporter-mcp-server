@@ -56,17 +56,21 @@ export interface ProjectCriteria {
   opportunity_numbers?: string[];
   org_countries?: string[];
   org_names?: string[];
+  /** Whole names in any case, but with their spaces as on file, where some are doubled. */
   org_names_exact_match?: string[];
   org_states?: string[];
   organization_type?: string[];
   pi_names?: NameCriterion[];
   pi_profile_ids?: number[];
   project_end_date?: DateRangeCriterion;
-  project_num_split?: { ic_code: string; serial_num: string };
-  /** Matches prefixes, so a short number also returns longer ones. */
+  /**
+   * Matches prefixes, from the start of the number or from its institute code: `CA240638` finds a grant under any
+   * activity code, and a number cut short also finds longer ones.
+   */
   project_nums?: string[];
   project_start_date?: DateRangeCriterion;
   spending_categories?: { match_all: boolean; values: number[] };
+  /** Matches nothing beside a true `exclude_subprojects`. */
   sub_project_only?: boolean;
   use_relevance?: boolean;
 }

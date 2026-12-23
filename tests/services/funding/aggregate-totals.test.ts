@@ -174,6 +174,9 @@ describe('totals', () => {
       first_fiscal_year: null,
       last_fiscal_year: null,
       median_award_amount: null,
+      multiyear_award_amount: null,
+      multiyear_award_years: null,
+      multiyear_unknown_award_years: 0,
       projects: 0,
       subprojects_counted: 0,
       total_award_amount: null,
@@ -183,8 +186,20 @@ describe('totals', () => {
   it('gives every figure of a mixed set', () => {
     const rows = [
       award({ appl_id: 11, award_amount: 400_000, fiscal_year: 2024, is_active: true }),
-      award({ appl_id: 12, award_amount: 300_000, fiscal_year: 2022, is_active: false }),
-      award({ appl_id: 13, award_amount: null, fiscal_year: 2021, is_active: null }),
+      award({
+        appl_id: 12,
+        award_amount: 300_000,
+        fiscal_year: 2022,
+        is_active: false,
+        multiyear_award_flag: 'Y',
+      }),
+      award({
+        appl_id: 13,
+        award_amount: null,
+        fiscal_year: 2021,
+        is_active: null,
+        multiyear_award_flag: null,
+      }),
       award({
         appl_id: 14,
         award_amount: 80_000,
@@ -203,6 +218,9 @@ describe('totals', () => {
       first_fiscal_year: 2021,
       last_fiscal_year: 2024,
       median_award_amount: 300_000,
+      multiyear_award_amount: 300_000,
+      multiyear_award_years: 1,
+      multiyear_unknown_award_years: 1,
       projects: 2,
       subprojects_counted: 1,
       total_award_amount: 780_000,
@@ -358,6 +376,211 @@ describe('active awards', () => {
       centerRow(2, '5P30CA900010-10', 400_000, { is_active: true, subproject_id: '0001' }),
     ];
     expect(totalsOf(rows)).toMatchObject({ active_award_amount: 1_000_000, active_award_years: 1 });
+  });
+});
+
+describe('multi-year awards', () => {
+  /** Award-years of one grant, each as its flag and its amount. */
+  const flagged = (...years: [flag: string | null, amount: number | null][]): AwardRow[] =>
+    years.map(([multiyear_award_flag, award_amount], index) =>
+      award({ appl_id: 300 + index, award_amount, multiyear_award_flag }),
+    );
+
+  it.each<{
+    amount: number | null;
+    count: number | null;
+    of: [flag: string | null, amount: number | null][];
+    unknown: number;
+    what: string;
+  }>([
+    {
+      what: 'none, when each is marked as not one',
+      of: [
+        ['N', 100],
+        ['N', 200],
+      ],
+      count: 0,
+      amount: null,
+      unknown: 0,
+    },
+    {
+      // 0 would read as "none", which nobody said.
+      what: 'an unknown number, when RePORTER marks none either way',
+      of: [
+        [null, 100],
+        [null, 200],
+      ],
+      count: null,
+      amount: null,
+      unknown: 2,
+    },
+    {
+      what: 'an unknown number, when a mark is not one RePORTER uses',
+      of: [
+        ['X', 100],
+        [' ', 200],
+      ],
+      count: null,
+      amount: null,
+      unknown: 2,
+    },
+    {
+      what: 'none known, when one is marked as not one among others that are not marked',
+      of: [
+        [null, 100],
+        ['N', 200],
+        [null, 400],
+      ],
+      count: 0,
+      amount: null,
+      unknown: 2,
+    },
+    {
+      what: 'one, when it is the only one marked',
+      of: [
+        [null, 100],
+        ['Y', 200],
+        [null, 400],
+      ],
+      count: 1,
+      amount: 200,
+      unknown: 2,
+    },
+    {
+      what: 'only those marked, in a mixed set',
+      of: [
+        ['Y', 1_000],
+        ['N', 20],
+        ['Y', 3_000],
+        [null, 4],
+      ],
+      count: 2,
+      amount: 4_000,
+      unknown: 1,
+    },
+    {
+      what: 'one without an amount, which stays unknown and is never $0',
+      of: [
+        ['Y', null],
+        ['N', 20],
+      ],
+      count: 1,
+      amount: null,
+      unknown: 0,
+    },
+    {
+      what: 'one of $0, which is an amount',
+      of: [['Y', 0]],
+      count: 1,
+      amount: 0,
+      unknown: 0,
+    },
+    {
+      what: 'two, of which one has an amount',
+      of: [
+        ['Y', null],
+        ['Y', 700],
+      ],
+      count: 2,
+      amount: 700,
+      unknown: 0,
+    },
+  ])('are $what', ({ amount, count, of, unknown }) => {
+    expect(totalsOf(flagged(...of))).toMatchObject({
+      multiyear_award_amount: amount,
+      multiyear_award_years: count,
+      multiyear_unknown_award_years: unknown,
+    });
+  });
+
+  it('change no other figure', () => {
+    const amounts = [2_500_000, null, 600_000, 400_000];
+    const { multiyear_award_amount, multiyear_award_years, ...marked } = totalsOf(
+      flagged(...amounts.map((amount): [string, number | null] => ['Y', amount])),
+    );
+    expect({ multiyear_award_amount, multiyear_award_years }).toEqual({
+      multiyear_award_amount: 3_500_000,
+      multiyear_award_years: 4,
+    });
+    expect(marked).toEqual({
+      active_award_amount: 3_500_000,
+      active_award_years: 4,
+      award_years: 4,
+      award_years_without_amount: 1,
+      first_fiscal_year: 2024,
+      last_fiscal_year: 2024,
+      median_award_amount: 600_000,
+      multiyear_unknown_award_years: 0,
+      projects: 1,
+      subprojects_counted: 0,
+      total_award_amount: 3_500_000,
+    });
+  });
+
+  it('are told by the mark of each award-year, a supplement and its base award apart', () => {
+    const base = { appl_id: 1, award_amount: 400_000, award_type: '5' };
+    const supplement = { appl_id: 2, award_amount: 50_000, award_type: '3' };
+    const marking = (baseFlag: string, supplementFlag: string) =>
+      totalsOf([
+        award({ ...base, multiyear_award_flag: baseFlag, project_num: '5R01CA900001-03' }),
+        award({
+          ...supplement,
+          multiyear_award_flag: supplementFlag,
+          project_num: '3R01CA900001-03S1',
+        }),
+      ]);
+    expect(marking('N', 'Y')).toMatchObject({
+      multiyear_award_amount: 50_000,
+      multiyear_award_years: 1,
+    });
+    expect(marking('Y', 'N')).toMatchObject({
+      multiyear_award_amount: 400_000,
+      multiyear_award_years: 1,
+    });
+  });
+
+  it('are told by its own mark for a subproject that stands in for its parent', () => {
+    const rows = [
+      centerRow(2, '5P30CA900010-10', 400_000, {
+        multiyear_award_flag: 'Y',
+        subproject_id: '0001',
+      }),
+      centerRow(3, '5P30CA900010-10', 550_000, {
+        multiyear_award_flag: 'N',
+        subproject_id: '0002',
+      }),
+      centerRow(4, '5P30CA900010-10', 7_000, {
+        multiyear_award_flag: null,
+        subproject_id: '0003',
+      }),
+    ];
+    expect(totalsOf(rows)).toMatchObject({
+      multiyear_award_amount: 400_000,
+      multiyear_award_years: 1,
+      multiyear_unknown_award_years: 1,
+      subprojects_counted: 3,
+    });
+  });
+
+  it('leave out a subproject that its parent covers, whatever its mark', () => {
+    const covering = (parentFlag: string | null, subprojectFlag: string | null) =>
+      totalsOf([
+        centerRow(1, '5P30CA900010-10', 1_000_000, { multiyear_award_flag: parentFlag }),
+        centerRow(2, '5P30CA900010-10', 400_000, {
+          multiyear_award_flag: subprojectFlag,
+          subproject_id: '0001',
+        }),
+      ]);
+    expect(covering('N', 'Y')).toMatchObject({
+      multiyear_award_amount: null,
+      multiyear_award_years: 0,
+      multiyear_unknown_award_years: 0,
+    });
+    expect(covering('Y', null)).toMatchObject({
+      multiyear_award_amount: 1_000_000,
+      multiyear_award_years: 1,
+      multiyear_unknown_award_years: 0,
+    });
   });
 });
 

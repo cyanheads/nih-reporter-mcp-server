@@ -46,7 +46,7 @@ const CODE_TOPICS = [
   { topic: 'award_types', total: 11 },
   { topic: 'funding_mechanisms', total: 12 },
   { topic: 'spending_categories', total: 349 },
-  { topic: 'organization_types', total: 78 },
+  { topic: 'organization_types', total: 80 },
   { topic: 'departments', total: 46 },
   { topic: 'states', total: 56 },
 ] as const;
@@ -210,6 +210,19 @@ describe('details', () => {
     expect(await detailsOf({ topic: 'award_types' }, '1')).toMatch(/intramural.*every year/i);
     const { data } = await look({ topic: 'award_types' });
     expect(data.entries.filter(({ details }) => details !== null)).toHaveLength(1);
+  });
+
+  it('come after what each organization type code means, which leads its topic', async () => {
+    const { data, text } = await look({ topic: 'organization_types' });
+    expect(data.entries.slice(0, 6)).toEqual([
+      { code: '10', name: 'Higher education', details: null },
+      { code: '20', name: 'Research institutes', details: null },
+      { code: '30', name: 'Independent hospitals', details: null },
+      { code: 'NP', name: 'Other nonprofits', details: null },
+      { code: 'FP', name: 'For-profits', details: null },
+      { code: 'BIOMED ENGR/COL ENGR/ENGR STA', name: null, details: 'Filed under 10.' },
+    ]);
+    expect(text).toContain('| 10 | Higher education | none |');
   });
 
   it('say which agencies publish no amounts', async () => {
@@ -393,15 +406,78 @@ describe('text topics', () => {
     expect(kindOf('Contract number')).toBe('other');
   });
 
+  it('give the forms papers use as ones that are read as they say', async () => {
+    const { data } = await look({ topic: 'identifiers' });
+    const [forms = ''] = data.text?.match(/^- \*\*Grants in papers:\*\* .*$/m) ?? [];
+    const read = [...forms.matchAll(/`([^`]+)`/g)].flatMap(([, example = '']) => {
+      const id = parseProjectId(example);
+      return id?.kind === 'grant' ? id.core : id?.kind === 'short' ? id.number : [];
+    });
+    expect(read).toEqual(['R01CA240638', 'P30CA016042', 'R01CA240638', 'CA240638']);
+    expect(forms).toContain('Several grants can share');
+  });
+
+  it('say which contracts the filter takes', async () => {
+    const { data } = await look({ topic: 'identifiers' });
+    const [rule = ''] = data.text?.match(/^- \*\*Contract number\*\*, .*$/m) ?? [];
+    const older = /older one numbered like a grant, `([^`]+)`/.exec(rule)?.[1] ?? '';
+    expect(parseProjectId(older)?.kind).toBe('grant');
+  });
+
+  it('say that accents have to match, and what is done with an apostrophe', async () => {
+    const { data } = await look({ topic: 'text_search' });
+    const [accents = ''] = data.text?.match(/^- \*\*Accents\*\* .*$/m) ?? [];
+    expect(accents).toContain('`Guillain-Barré` misses about half of what `Guillain-Barre` finds');
+    const [apostrophes = ''] = data.text?.match(/^- \*\*Apostrophes:\*\* .*$/m) ?? [];
+    expect(apostrophes).toContain('straight and curly');
+    expect(apostrophes).toContain("`(Parkinson's OR Parkinson)`");
+  });
+
+  it('send a group of investigators to the tool that counts a shared award once', async () => {
+    const search = (await look({ topic: 'text_search' })).data.text;
+    expect(search).toContain('nihreporter_analyze_funding takes `pi_profile_ids` and no name');
+    const [rule = ''] =
+      (await look({ topic: 'amounts' })).data.text?.match(
+        /^- \*\*Several investigators:\*\* .*$/m,
+      ) ?? [];
+    for (const part of [
+      '`pi_profile_ids`',
+      'nihreporter_analyze_funding',
+      'counts each award once',
+    ]) {
+      expect(rule).toContain(part);
+    }
+  });
+
   it('say that a missing amount is not zero', async () => {
     const { data } = await look({ topic: 'amounts' });
     expect(data.text).toMatch(/null is not zero/i);
     expect(data.text).toMatch(/VA awards never/);
   });
 
+  it('say that the amount of a multi-year award covers its whole budget period', async () => {
+    const { data } = await look({ topic: 'amounts' });
+    const [rule = ''] = data.text?.match(/^- \*\*Multi-year awards:\*\* .*$/m) ?? [];
+    for (const part of [
+      'one fiscal year',
+      '`is_multiyear`',
+      '`budget_start` to `budget_end`',
+      'before FY2010',
+      '`multiyear_award_amount`',
+    ]) {
+      expect(rule).toContain(part);
+    }
+  });
+
   it('give the limits a call runs into', async () => {
     const { data } = await look({ topic: 'limits' });
-    for (const limit of ['500 rows', '15,000', '5,000', '10,000', 'at most 5 a call']) {
+    for (const limit of [
+      '500 rows',
+      'first 15,000 rows of a search',
+      'totals up to 15,000 rows for one set of filters',
+      '10,000',
+      'at most 5 a call',
+    ]) {
       expect(data.text).toContain(limit);
     }
   });

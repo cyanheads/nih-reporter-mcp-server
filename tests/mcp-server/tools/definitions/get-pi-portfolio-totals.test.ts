@@ -105,6 +105,9 @@ describe('the totals', () => {
       total_award_amount: 1_365_000,
       award_years_without_amount: 1,
       median_award_amount: 50_000,
+      multiyear_award_years: 0,
+      multiyear_award_amount: null,
+      multiyear_unknown_award_years: 0,
       active_award_years: 1,
       active_award_amount: 1_000_000,
       first_fiscal_year: 2010,
@@ -188,6 +191,39 @@ describe('the totals', () => {
       ['2021', 5000],
       ['2023', 1_000_000],
     ]);
+  });
+
+  it('set multi-year awards apart in every total and group, and say nothing more about them', async () => {
+    const of = (applId: number, fiscalYear: number, amount: number, flag: string | null) =>
+      grantYear(applId, 'R01CA910020', fiscalYear, {
+        award_amount: amount,
+        multiyear_award_flag: flag,
+        principal_investigators: [wren],
+      });
+    serve(nih, {
+      projects: [
+        of(11_100_040, 2009, 200_000, null),
+        of(11_100_041, 2024, 300_000, 'N'),
+        of(11_100_042, 2025, 2_500_000, 'Y'),
+      ],
+    });
+    const answer = await getPortfolio({ pi_profile_id: 601 });
+    expect(answer.totals).toMatchObject({
+      multiyear_award_years: 1,
+      multiyear_award_amount: 2_500_000,
+      multiyear_unknown_award_years: 1,
+      total_award_amount: 3_000_000,
+    });
+    const figures = (groups: typeof answer.by_fiscal_year) =>
+      groups.map((group) => [group.key, group.multiyear_award_years, group.multiyear_award_amount]);
+    expect(figures(answer.by_fiscal_year)).toEqual([
+      ['2009', null, null],
+      ['2024', 0, null],
+      ['2025', 1, 2_500_000],
+    ]);
+    expect(figures(answer.by_administering_ic)).toEqual([['NCI', 1, 2_500_000]]);
+    expect(answer.text).toContain('**Multiyear award amount:** $2,500,000');
+    expect(answer.guidance).toBeNull();
   });
 });
 
@@ -492,6 +528,9 @@ describe('more than 2,500 award-years', () => {
     });
     expect(answer.guidance).toContain('2,501 award-years');
     expect(answer.guidance).toContain('nihreporter_search_projects with pi_profile_ids [601]');
+    expect(answer.guidance).toContain(
+      'For totals, call nihreporter_analyze_funding with pi_profile_ids [601].',
+    );
     expect(nih.requests).toHaveLength(5);
   });
 

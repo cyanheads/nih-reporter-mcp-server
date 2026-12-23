@@ -59,7 +59,3 @@ export const DEPARTMENTS: readonly Department[] = [
   { name: 'VETERINARY SCIENCES' },
   { name: 'ZOOLOGY' },
 ];
-
-export const DEPARTMENT_BY_NAME: ReadonlyMap<string, Department> = new Map(
-  DEPARTMENTS.map((department) => [department.name, department]),
-);

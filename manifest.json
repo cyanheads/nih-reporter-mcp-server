@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "nih-reporter-mcp-server",
   "version": "0.1.1",
-  "description": "Search NIH RePORTER grants, profile investigators, sum funding by institute and year, and link grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
+  "description": "Search NIH RePORTER for funded research grants, profile investigators, total funding by institute and year, and trace grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -38,7 +38,7 @@
   "user_config": {
     "NIHREPORTER_REQUEST_INTERVAL_MS": {
       "title": "Request interval (milliseconds)",
-      "description": "Milliseconds between requests to NIH. NIH asks for at most one request a second.",
+      "description": "Minimum milliseconds between request starts to NIH. NIH asks for at most one request a second.",
       "type": "number",
       "required": false,
       "default": 1100,

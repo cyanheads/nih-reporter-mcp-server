@@ -56,6 +56,7 @@ describe('the log', () => {
   /** What a caller got wrong, which no operator has to look at. */
   const CALLER_MISTAKES = [
     'ambiguous_code',
+    'ambiguous_identifier',
     'canvas_full',
     'canvas_not_found',
     'cohort_too_large',
@@ -95,7 +96,6 @@ describe('the log', () => {
     expect(at('notice')).toEqual(CALLER_MISTAKES);
     expect(at(undefined)).toEqual([
       'canvas_busy',
-      'canvas_capacity_exhausted',
       'deadline_exceeded',
       'query_timeout',
       'queue_full',
