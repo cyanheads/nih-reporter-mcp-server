@@ -178,9 +178,13 @@ function criteriaWith(initials: Initials, reading: Reading): NameCriterion[] {
   if (reading.kind === 'parts') return forInitials;
   if (lastName.includes(' ')) return [...forInitials, ...criteriaOf(reading)];
   // As any two words, "Smith JA" would find every James and Jane Smith.
-  return isAlsoName
-    ? [...forInitials, { last_name: text.replaceAll('.', ''), first_name: lastName }]
-    : forInitials;
+  if (!isAlsoName) return forInitials;
+  const plain = text.replaceAll('.', '');
+  return [
+    ...forInitials,
+    { last_name: plain, first_name: lastName },
+    { last_name: plain, middle_name: lastName },
+  ];
 }
 
 /** The words that can be initials: the whole of a given name, or the end or the start of a name without a comma. */

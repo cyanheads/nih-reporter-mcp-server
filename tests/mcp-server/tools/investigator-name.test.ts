@@ -48,10 +48,38 @@ describe('what NIH is sent', () => {
 
   it.each<[string, NameCriterion[]]>([
     // NIH isn't asked for the second initial: a third of the people on file have no middle name.
-    ['Marrowby QT', [initials, { last_name: 'QT', first_name: 'Marrowby' }]],
-    ['QT Marrowby', [initials, { last_name: 'QT', first_name: 'Marrowby' }]],
-    ['Marrowby QT.', [initials, { last_name: 'QT', first_name: 'Marrowby' }]],
-    ['Marrowby QTR', [initials, { last_name: 'QTR', first_name: 'Marrowby' }]],
+    [
+      'Marrowby QT',
+      [
+        initials,
+        { last_name: 'QT', first_name: 'Marrowby' },
+        { last_name: 'QT', middle_name: 'Marrowby' },
+      ],
+    ],
+    [
+      'QT Marrowby',
+      [
+        initials,
+        { last_name: 'QT', first_name: 'Marrowby' },
+        { last_name: 'QT', middle_name: 'Marrowby' },
+      ],
+    ],
+    [
+      'Marrowby QT.',
+      [
+        initials,
+        { last_name: 'QT', first_name: 'Marrowby' },
+        { last_name: 'QT', middle_name: 'Marrowby' },
+      ],
+    ],
+    [
+      'Marrowby QTR',
+      [
+        initials,
+        { last_name: 'QTR', first_name: 'Marrowby' },
+        { last_name: 'QTR', middle_name: 'Marrowby' },
+      ],
+    ],
     ['Marrowby, QT', [initials]],
     // Written apart they can't be a name.
     ['Marrowby Q.T.', [initials]],
@@ -69,6 +97,7 @@ describe('what NIH is sent', () => {
       [
         { last_name: 'Márquel', first_name: 'É' },
         { last_name: 'ÉA', first_name: 'Márquel' },
+        { last_name: 'ÉA', middle_name: 'Márquel' },
       ],
     ],
     [
@@ -105,12 +134,44 @@ describe('what NIH is sent', () => {
   });
 
   it.each<[string, NameCriterion[]]>([
+    // A short all-caps surname beside a mixed-case given name can match a middle name on file.
+    [
+      'Cijiang HE',
+      [
+        { last_name: 'Cijiang', first_name: 'H' },
+        { last_name: 'HE', first_name: 'Cijiang' },
+        { last_name: 'HE', middle_name: 'Cijiang' },
+      ],
+    ],
+    [
+      'HE Cijiang',
+      [
+        { last_name: 'Cijiang', first_name: 'H' },
+        { last_name: 'HE', first_name: 'Cijiang' },
+        { last_name: 'HE', middle_name: 'Cijiang' },
+      ],
+    ],
+    [
+      'James LEE',
+      [
+        { last_name: 'James', first_name: 'L' },
+        { last_name: 'LEE', first_name: 'James' },
+        { last_name: 'LEE', middle_name: 'James' },
+      ],
+    ],
+  ])('for a short surname in capitals in %j asks first_name and middle_name', (typed, criteria) => {
+    expect(asks(typed)).toEqual(criteria);
+  });
+
+  it.each<[string, NameCriterion[]]>([
     // Three letters with a vowel in them are a name far more often, and would bring in many other people.
     ['JOHN LEE', [{ any_name: 'JOHN LEE' }]],
     ['SMITH, ANN', [{ last_name: 'SMITH', first_name: 'ANN' }]],
     ['smith, amy', [{ last_name: 'smith', first_name: 'amy' }]],
     // Nor is a word initials beside a single letter, in small letters beside capitals, or past three.
     ['Wei X. LI', [{ any_name: 'Wei X LI' }]],
+    ['He C', [{ any_name: 'He C' }]],
+    ['Li X', [{ any_name: 'Li X' }]],
     ['Marrowby qt', [{ any_name: 'Marrowby qt' }]],
     ['Marrowby QTRS', [{ any_name: 'Marrowby QTRS' }]],
     ['Marrowby Q R S T', [{ any_name: 'Marrowby Q R S T' }]],
@@ -175,6 +236,7 @@ describe('a mark that stands by itself', () => {
       [
         { last_name: 'Marrowby', first_name: 'Q' },
         { last_name: 'QT', first_name: 'Marrowby' },
+        { last_name: 'QT', middle_name: 'Marrowby' },
       ],
     ],
     ['! AA', [{ last_name: 'AA' }]],
@@ -550,6 +612,11 @@ describe('initials beside a last name', () => {
     ['Bo LI', ['Lena', 'Ada', 'Bo'], null],
     ['Mary Ann LI', ['Mary', 'Ann', 'Li'], 'exact'],
     ['Mary Ann LI', ['Maryann', '', 'Li'], 'partial'],
+    ['Cijiang HE', ['John', 'Cijiang', 'He'], 'partial'],
+    ['HE Cijiang', ['John', 'Cijiang', 'He'], 'partial'],
+    ['Cijiang HE', ['John', 'Cijiang', 'Heller'], null],
+    ['James LEE', ['Darren', 'James', 'Lee'], 'partial'],
+    ['James LEE', ['Nicholas', 'James', 'Leeper'], null],
     ['Marrowby QT', ['QT', '', 'Marrowby'], 'exact'],
     ['Marrowby, Q. T.', ['Q.', 'T.', 'Marrowby'], 'exact'],
   ])('can be a name as well: %j on %j', (typed, person, fit) => {
