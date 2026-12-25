@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nih-reporter-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nih-reporter-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nih-reporter-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nih-reporter-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nih-reporter-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nih-reporter-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,78 +29,104 @@
 
 ## Overview
 
-Research funding records from [NIH RePORTER](https://reporter.nih.gov): awards since fiscal year 1985 from NIH, CDC, FDA, AHRQ, ACF, HRSA, SAMHSA, and VA, with the PubMed articles linked to each grant. Find who is funded to study a topic, read one grant's history, profile an investigator, total what an institute or university received, or trace a paper to its grants. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key. Ships the `nih-reporter-guide` agent skill (`skill://nih-reporter-guide/SKILL.md`), which MCP clients read for where project numbers and profile ids come from, and for what to check before reporting a total, a comparison, or an absence.
-
-Each record is one award in one fiscal year, so a grant has a row for every year it was funded and another for each supplement. HRSA, SAMHSA, and VA awards carry no dollar amounts, and neither do some from the early years. Applications that weren't funded, patents, and clinical studies aren't covered, and an article is known only by its PMID.
-
-This is an unofficial client. NIH asks for at most one request a second, which the server keeps to, and for large jobs to run on weekends or between 9 PM and 5 AM Eastern on weekdays.
+Research grants funded by NIH and seven other US agencies since 1985, from [NIH RePORTER](https://reporter.nih.gov). Find who is funded to study pancreatic cancer, total what a university received year by year, or list the grants linked to a paper. No API key needed.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `nihreporter_search_projects` | Find funded award-years by text, investigator, organization, agency, code, amount, or date |
-| `nihreporter_get_project` | Read one grant or contract in full, with its funding history and linked PMIDs |
-| `nihreporter_get_publication_links` | Follow the links between grants and PubMed articles in either direction |
-| `nihreporter_get_pi_portfolio` | Find the right investigator and total the awards that name them |
-| `nihreporter_analyze_funding` | Total a set of awards by year, institute, organization, and more, and stage its rows for SQL |
-| `nihreporter_list_reference` | Decode codes and look up search syntax, identifier formats, amount rules, and limits |
-| `nihreporter_dataframe_describe` | List the staged tables and their columns |
-| `nihreporter_dataframe_query` | Run a read-only `SELECT` over the staged tables |
-| `nihreporter_dataframe_drop` | Delete a set of staged tables before it expires; opt-in with `NIHREPORTER_DATAFRAME_DROP_ENABLED=true` |
+| `nihreporter_search_projects` | Find funded awards by topic, investigator, organization, agency, code, amount, or date |
+| `nihreporter_get_project` | Read one grant or contract in full, with every year of funding and the PubMed IDs linked to it |
+| `nihreporter_get_publication_links` | List the PubMed articles linked to a grant, or the grants linked to an article |
+| `nihreporter_get_pi_portfolio` | Total an investigator's awards by year and institute, with people of the same name kept apart |
+| `nihreporter_analyze_funding` | Total any set of awards by year, institute, organization, state, and more, counting each dollar once |
+| `nihreporter_list_reference` | Look up codes, search syntax, identifier formats, and limits |
+| `nihreporter_dataframe_describe` | Show the SQL tables a funding analysis produced, with their columns |
+| `nihreporter_dataframe_query` | Run a read-only SQL `SELECT` over those tables |
+| `nihreporter_dataframe_drop` | Delete those tables before they expire; not listed unless `NIHREPORTER_DATAFRAME_DROP_ENABLED=true` |
+
+Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent skill (`skill://nih-reporter-guide/SKILL.md`): where each identifier comes from, and what to check before reporting a total or an absence.
 
 ## Capability reference
 
+`nihreporter_search_projects` and `nihreporter_analyze_funding` share these filters:
+
+| Narrow by | Filters |
+|:---|:---|
+| Topic | `text`, `text_operator`, `text_fields`, `spending_categories`, `match_all_categories` |
+| Time | `fiscal_years` or `active_only`, not both; `date_filters` |
+| Agency | `agencies` (`NCI`, `CDC`, `VA`), `agency_role` |
+| Kind of award | `activity_codes` (`R01`, `K99`), `award_types`, `funding_mechanisms` |
+| Amount | `award_amount_min`, `award_amount_max` |
+| Review | `study_sections` (`CIDH`), `opportunity_numbers` (`PA-20-185`) |
+| Organization | `org_names`, `org_match`, `organization_types`, `departments`, `org_states`, `org_countries` |
+| Known grants, base contracts, or people | `project_nums`, `pi_profile_ids` |
+
+- `text` looks in titles, abstracts, and NIH's indexed terms; by default all its words have to be in the same one. Double quotes make a phrase, and `text_operator` is `and` (default), `or`, or `advanced` for AND, OR, NOT, and parentheses
+- Singular and plural, accents, and a final `'s` are different words: `Parkinson's` doesn't find `Parkinson`. `*` and `?` aren't wildcards, and a leading `-` or `!` doesn't exclude a word (use `NOT` with `text_operator: "advanced"`)
+- `org_names` matches words of a name, so `Washington University` also finds the University of Washington. `org_match: "exact"` needs the whole name
+- `opportunity_numbers` matches case-insensitive substrings with `*` wildcards, so send full numbers; spaces inside one number are joined with hyphens and space-separated whole numbers are split
+- `agencies` matches the institute that runs an award. With `agency_role: "funding"` it matches any that paid into it
+
 ### `nihreporter_search_projects` <sub>tool</sub>
 
-- Filters include `text` (with `text_operator` `and` / `or` / `advanced`), `fiscal_years` or `active_only` (not both), `pi_name`, `pi_profile_ids`, `agencies`, `activity_codes`, `org_names`, `org_states`, `study_sections`, `opportunity_numbers`, `project_nums`, amounts, and dates; at least one is required
-- `pi_name` also reads a last name with initials (`Doudna JA`) and leaves titles and degrees out. `org_match: "exact"` keeps a full organization name from also finding others, and a notice lists the organizations a value matched when there are several
-- `text` has to match accents and a final `'s`; both apostrophes are searched
-- `limit` up to 500 (default 10), paged with `offset` through the first 15,000 rows; `sort: "appl_id"` is the order that pages a full set without repeats or gaps
-- Subprojects are left out unless `include_subprojects` is true; `include` adds `abstract`, `spending_categories`, or `program_officers`
-- `unmatched_values` lists the organizations, countries, opportunity numbers, grant numbers, and profile ids that matched nothing. It is null, meaning not checked, unless one page holds every match
+- Takes the filters above and `pi_name`, at least one of them. A row is one award in one fiscal year, so a grant has a row for each year it was funded and another for each supplement
+- Rows carry the title, investigators with their `profile_id`, organization, institute, amount, dates, study section, and RePORTER link. `include` adds `abstract`, `spending_categories`, or `program_officers`
+- `limit` up to 500 (default 10), paged with `offset` through the first 15,000 rows. `sort: "appl_id"` pages a full set without repeats or gaps
+- Subprojects of multi-project centers are left out unless `include_subprojects` is true. Set it with `spending_categories`, which NIH assigns to the subprojects and not to the center
+- Active R01 grants on base editing: `{ "text": "\"base editing\"", "activity_codes": ["R01"], "active_only": true }`
 
 ---
 
 ### `nihreporter_get_project` <sub>tool</sub>
 
-- `project` takes a core project number (`R01CA240638`), an award number (`5R01CA240638-03`), an `appl_id` or its RePORTER page address, or a whole contract number
-- Grant numbers can be written as papers cite them (`NIH R01 CA-240638`, `P30 CA16042`), or without the activity code (`CA240638`). If several grants share such a number, they are all listed and none is picked
-- Returns the abstract, investigators, program officers, study section, costs, `funding_history` with `totals`, and `related_projects` with the same institute and serial number (a K99 that became an R00); a number RePORTER doesn't hold returns `found: false` with `guidance`
-- Linked PMIDs are included by default (`publication_limit`, default 25, up to 500), and `include_subprojects` lists a center's subprojects (`subproject_limit`, default 25, up to 500)
+- `project` is a core project number (`R01CA240638`) for the latest award, an award number (`5R01CA240638-03`) for that one, an `appl_id` or its RePORTER page address, a base contract number (`HHSN272201400008C`, `75N93019C00051`, or `N01HC95160`) to total every modification and year, or a whole contract number
+- Grant numbers work the way papers cite them: `NIH R01 CA-240638`, `P30 CA16042`, or `CA240638`. If several grants share a number that has no activity code, all are listed and none is picked
+- Returns the abstract, investigators, program officers, study section, and costs, then `funding_history` (newest first, `history_limit` default 50, 0–500, with `project_end` per year), `history_total`, and `totals` across every year
+- `related_projects` lists grants with the same institute and serial number, such as the K99 before an R00
+- Lists linked PMIDs (`publication_limit`) and, with `include_subprojects`, a center's subprojects (`subproject_limit`), each 25 by default and up to 500
+- `found: false` means RePORTER has no such record. It doesn't say whether the application was turned down or the number is mistyped
 
 ---
 
 ### `nihreporter_get_publication_links` <sub>tool</sub>
 
-- Send `projects` (up to 500, of which the first 10 distinct ones are read) or `pmids` (up to 1,000, of which the first 100 distinct ones are looked up), not both. The rest come back in `deferred`: send it back until it is empty
-- `projects` returns PMIDs per grant, `limit` up to 500 (default 100), paged with `offset` through the newest 10,000; `pmids` returns each article's grants with title, contact investigator, organization, and institute, and lists `unlinked_pmids`
-- A missing link doesn't show that NIH didn't fund the work
+- Send `projects` (up to 500) or `pmids` (up to 1,000), not both. One call reads 10 projects or 100 articles and returns the rest in `deferred`: send that back until it is empty
+- `projects` lists each grant's PMIDs, newest first: `limit` up to 500 (default 100), paged with `offset` through the newest 10,000
+- `pmids` lists each article's grants with title, contact investigator, organization, and institute. Articles with none are in `unlinked_pmids`
+- Articles are PMIDs only, without titles or authors, and a missing link doesn't show that NIH didn't fund the work
+- Grants linked to the 2013 *Science* paper on CRISPR/Cas genome engineering: `{ "pmids": ["23287718"] }`
 
 ---
 
 ### `nihreporter_get_pi_portfolio` <sub>tool</sub>
 
-- Send exactly one of `pi_profile_id` or `pi_name`; `org_name` and `fiscal_years` narrow a name search only
-- A name can be `Last, First`, `First Last`, a last name, or a last name with initials (`Doudna JA`); titles, degrees, and suffixes are left out of the search
-- `status` is `resolved`, `ambiguous`, or `not_found`; a name that fits several people returns `candidates` (`candidate_limit`, default 10, up to 100) and never merges them
-- A resolved portfolio has totals, projects (`project_limit`, default 25, up to 500), breakdowns by institute and year, co-investigators, and a count of linked articles; above 2,500 award-years nothing is totalled. Amounts are whole awards, since RePORTER publishes no share per investigator
+- Send `pi_name` or `pi_profile_id`. A name can be `Last, First`, `First Last`, a last name, or a last name with initials (`Doudna JA`). `org_name` and `fiscal_years` narrow the search for the person, not the portfolio
+- `status` is `resolved`, `ambiguous`, or `not_found`. A name that fits several people returns `candidates` with their organizations and years (`candidate_limit`, default 10, up to 100); call again with the right `profile_id`
+- A resolved portfolio has totals, projects (`project_limit`, default 25, up to 500), breakdowns by institute and year, co-investigators, and a count of linked articles
+- Amounts are whole awards that name the person, since RePORTER publishes no share per investigator
+- Above 2,500 award-years nothing is totalled here; use `nihreporter_analyze_funding` with `pi_profile_ids`
 
 ---
 
 ### `nihreporter_analyze_funding` <sub>tool</sub>
 
-- Takes the search filters except `pi_name`. `pi_profile_ids` totals a group of investigators, counting an award they share once; `group_by` picks up to 3 of `fiscal_year` (default), `administering_ic`, `funding_ic`, `activity_code`, `award_type`, `funding_mechanism`, `study_section`, `opportunity_number`, `organization`, `organization_type`, `department`, `org_state`, and `org_country`; `group_limit` default 25, `fact_limit` default 10, both up to 500
-- Returns `totals` and one breakdown per `group_by` entry. Each dollar is counted once: a subproject counts only when its parent award isn't in the set
-- Multi-year awards, whose one amount pays for several years, are counted apart in `multiyear_award_amount`
-- A call reads up to 15,000 rows. If it runs out of time first, repeat it with the same filters and the returned `canvas_id` until `cohort.complete` is true; `totals` is null until then. Above 15,000 rows the call fails as `cohort_too_large`: split by fiscal year or agency on one canvas
-- A set with more rows than `fact_limit` is also staged on a canvas for SQL, so `fact_limit: 0` always stages it
+- Takes at least one of the filters above. For a group of investigators send `pi_profile_ids`; an award they share counts once
+- `group_by` takes up to 3 of 13 breakdowns, among them `fiscal_year` (default), `administering_ic`, `funding_ic`, `activity_code`, `organization`, `organization_type`, and `org_state`. `group_limit` is 25 by default, up to 500
+- `administering_ic` credits an award's full amount to the institute that runs it; `funding_ic` splits it by what each institute paid
+- A center's subproject counts only when its parent award isn't in the set. `multiyear_award_amount` sets apart awards whose one amount pays for several years
+- Totals and each breakdown group report `median_award_amount` alongside `award_amount_spread` (25th/75th percentiles and min/max per award-year)
+- A call reads up to 15,000 rows. If it runs out of time, `totals` is null: repeat it with the same filters and the returned `canvas_id` until `cohort.complete` is true
+- A larger set fails as `cohort_too_large`. Split it by fiscal year or agency, send each part with `fact_limit: 0` and the `canvas_id` the first one returned, and read `staged.combined_totals`
+- `fact_limit` (default 10, up to 500) sets how many award-years are listed. A set with more rows is also kept as [SQL tables](#features); `0` always keeps it
+- NCI awards that mention pancreatic cancer, by year and organization: `{ "text": "\"pancreatic cancer\"", "agencies": ["NCI"], "fiscal_years": [2023, 2024, 2025], "group_by": ["fiscal_year", "organization"] }`
 
 ---
 
 ### `nihreporter_list_reference` <sub>tool</sub>
 
-- Code topics: `ics`, `agencies`, `activity_codes`, `award_types`, `funding_mechanisms`, `spending_categories`, `organization_types`, `departments`, `states`; text topics: `text_search`, `identifiers`, `amounts`, `limits`
+- Code topics: `ics`, `agencies`, `activity_codes`, `award_types`, `funding_mechanisms`, `spending_categories`, `organization_types`, `departments`, `states`, `countries`
+- Text topics: `text_search`, `identifiers`, `amounts`, `limits`
 - `filter` finds words in a code or name; `limit` up to 500 (default 50)
 - Answers from bundled tables, so it works while NIH doesn't
 
@@ -108,23 +134,24 @@ This is an unofficial client. NIH asks for at most one request a second, which t
 
 ### `nihreporter_dataframe_describe` <sub>tool</sub>
 
-- Takes the `canvas_id` from `nihreporter_analyze_funding` and returns each table's columns and row count, the cohorts (sets of filters) staged on it, and when it expires
-- Not registered when `CANVAS_PROVIDER_TYPE=none`
+- Takes the `canvas_id` from `nihreporter_analyze_funding`, found in `staged`
+- Returns each table's columns, types, and row count, the filters behind its rows, and when the tables expire
 
 ---
 
 ### `nihreporter_dataframe_query` <sub>tool</sub>
 
-- One read-only DuckDB `SELECT` with `canvas_id`; `row_limit` default 100, up to 10,000
-- `award_years` holds each counted award-year once, so `SUM(award_amount)` doesn't double-count; `award_year_ics` holds what each institute paid. No investigator names or abstracts are staged
-- Not registered when `CANVAS_PROVIDER_TYPE=none`
+- One read-only DuckDB `SELECT` on a `canvas_id`; `row_limit` up to 10,000 (default 100). `COUNT(*)` and other 64-bit integers come back as text
+- `award_years` holds each counted award-year once, so `SUM(award_amount)` doesn't double-count. `award_year_ics` holds what each institute paid
+- Project titles are in the tables; abstracts and investigator names are not
+- Funding by organization and year: `SELECT org_name, fiscal_year, SUM(award_amount) AS total FROM award_years GROUP BY org_name, fiscal_year ORDER BY total DESC`
 
 ---
 
 ### `nihreporter_dataframe_drop` <sub>tool</sub>
 
-- Takes a `canvas_id` and deletes everything on that canvas; `dropped` is false when it was already gone
-- Not registered unless `NIHREPORTER_DATAFRAME_DROP_ENABLED=true`
+- Takes a `canvas_id` and deletes its tables; `dropped` is false when they were already gone
+- Needs `NIHREPORTER_DATAFRAME_DROP_ENABLED=true`; tables also expire on their own
 
 ## Features
 
@@ -132,17 +159,19 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 RePORTER-specific:
 
-- One paced request queue per process, shared by everyone using that instance, with answers cached for an hour and a deadline on each call that reaches NIH; a refusal from NIH stops all requests for a minute or more
-- Codes RePORTER would silently ignore are checked: a code in none of the bundled tables is looked up at NIH and rejected as `unknown_code` if no award has ever carried it
-- Totals follow one set of rules in every tool: subprojects aren't counted on top of their parent, and a missing amount is never read as zero
-- Grant numbers, award numbers, and `appl_id`s are read into one grant with its year-by-year history
-- Investigators are told apart by `profile_id`, so namesakes aren't merged
+- Covers awards from NIH, CDC, FDA, AHRQ, ACF, HRSA, SAMHSA, and VA since fiscal year 1985, refreshed weekly by NIH. Applications that weren't funded, patents, and clinical studies aren't included
+- HRSA, SAMHSA, and VA awards have no published amounts, and neither do some early ones. Totals count those in `award_years_without_amount` and never read them as zero. Amounts are nominal dollars
+- NIH asks for at most one request a second. Each instance keeps to that with one queue, which users of the hosted endpoint share and a local install has to itself. Answers are cached for an hour
+- NIH also asks that large jobs run on weekends, or between 9 PM and 5 AM Eastern on weekdays
+- RePORTER silently ignores a code it doesn't know. The server looks up any code missing from its bundled tables and fails with `unknown_code` if no award has ever carried it
+- SQL tables hold up to 100,000 award-years per `canvas_id`. They expire after 24 hours without use (one hour in the Docker image), and after 7 days at most
 
 Agent-friendly output:
 
-- SQL over large sets: `nihreporter_analyze_funding` stages rows on a canvas that expires after 24 hours without use (one hour in the Docker image), and at most 7 days after it was made
-- What was changed or missed is in the answer: `code_resolution`, `unmatched_values`, `clamped` (a count above its cap is served at the cap), and `notice`
-- Typed failures with a recovery hint: `queue_full` and `upstream_refused` say how many seconds to wait, and `deadline_exceeded` and `upstream_unavailable` can be repeated as they are
+- `code_resolution` shows each code or grant number that was rewritten or looked up, and `clamped` each count above its cap, which is served at the cap
+- `unmatched_values` lists the organizations, opportunity numbers, grant or contract numbers, and profile ids that matched nothing. It is null when they weren't checked, as when a search has more matches than one page holds
+- `notice` and `guidance` name what is easy to misread, such as a fiscal year still being awarded or a name that matched several universities
+- Failures carry a recovery step and a stable `reason`. `queue_full` and `upstream_refused` say how many seconds to wait; repeat a `deadline_exceeded` call as it is, because what was already read is kept
 
 ## Getting started
 
@@ -171,17 +200,17 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-No account or key is needed. The Claude Desktop bundle leaves out DuckDB, so it has no dataframe tools and can't combine the parts of a set above 15,000 rows; the `npx` and Docker installs include it. If other software on the same IP address also calls NIH, raise `NIHREPORTER_REQUEST_INTERVAL_MS`. For Docker or a source build, see [Running the server](#running-the-server).
+It runs without any configuration. The `.mcpb` bundle for Claude Desktop has no SQL tables: the `nihreporter_dataframe_*` tools are not listed, and the parts of a set above 15,000 rows can't be totalled together. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `NIHREPORTER_REQUEST_INTERVAL_MS` | Minimum gap between NIH request starts, in ms (1000–60000). | `1100` |
+| `NIHREPORTER_REQUEST_INTERVAL_MS` | Minimum gap between NIH request starts, in ms (1000–60000). Raise it if other software on the same IP address also calls NIH. | `1100` |
 | `NIHREPORTER_CALL_DEADLINE_MS` | Total time one tool call may take, queue wait and retries included, in ms (10000–300000). Keep it below the client's own timeout. | `45000` |
 | `NIHREPORTER_CLAMP_LIMITS` | Serve a count above its cap at the cap, with a notice. `false` rejects it. | `true` |
-| `NIHREPORTER_DATAFRAME_DROP_ENABLED` | Set `true` to register `nihreporter_dataframe_drop`. | `false` |
-| `CANVAS_PROVIDER_TYPE` | Canvas engine. `none` turns off staging and the dataframe tools, so the parts of a set above 15,000 rows can't be combined. | `duckdb` |
+| `NIHREPORTER_DATAFRAME_DROP_ENABLED` | Set to `true` to list `nihreporter_dataframe_drop`. | `false` |
+| `CANVAS_PROVIDER_TYPE` | SQL tables and the `nihreporter_dataframe_*` tools. `none` turns them off. | `duckdb` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
@@ -191,7 +220,7 @@ No account or key is needed. The Claude Desktop bundle leaves out DuckDB, so it 
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
-See [`.env.example`](./.env.example) for every server setting, the canvas limits, and the common framework overrides.
+See [`.env.example`](./.env.example) for every server setting, the limits on SQL tables, and the common framework overrides.
 
 ### Usage reports
 
@@ -234,7 +263,7 @@ Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/nih-reporter-mcp-server:latest
 ```
 
-The image defaults to HTTP transport on port 3010, stateless session mode, at most 200 live canvases that expire after an hour without use, and logs to `/var/log/nih-reporter-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/nih-reporter-mcp-server:latest"]`. To build locally, `docker build -t nih-reporter-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
+The image defaults to HTTP transport on port 3010, stateless session mode, SQL tables that expire after an hour without use, and logs to `/var/log/nih-reporter-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/nih-reporter-mcp-server:latest"]`. To build locally, `docker build -t nih-reporter-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
 ## Project structure
 
@@ -274,3 +303,5 @@ bun run test
 ## License
 
 This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
+
+This project is not affiliated with or endorsed by NIH.

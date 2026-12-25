@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "nih-reporter-mcp-server",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Search NIH RePORTER for funded research grants, profile investigators, total funding by institute and year, and trace grants to PubMed articles via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"

@@ -1,6 +1,6 @@
 # nih-reporter-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 00:23:32
+Generated on: 2026-12-25 04:57:10
 
 ```text
 nih-reporter-mcp-server/
@@ -145,6 +145,7 @@ nih-reporter-mcp-server/
 │   │   ├── activity-codes.ts
 │   │   ├── agencies.ts
 │   │   ├── award-types.ts
+│   │   ├── countries.ts
 │   │   ├── departments.ts
 │   │   ├── funding-mechanisms.ts
 │   │   ├── ics.ts
@@ -170,6 +171,7 @@ nih-reporter-mcp-server/
 │   │   │   ├── investigator-name.ts
 │   │   │   ├── markdown-text.ts
 │   │   │   ├── name-words.ts
+│   │   │   ├── opportunity-numbers.ts
 │   │   │   ├── optional-input.ts
 │   │   │   ├── organization-names.ts
 │   │   │   ├── project-filters.ts
@@ -187,7 +189,8 @@ nih-reporter-mcp-server/
 │   │   │   ├── award-row.ts
 │   │   │   ├── caller-sql.ts
 │   │   │   ├── cohort-reader.ts
-│   │   │   └── funding-store.ts
+│   │   │   ├── funding-store.ts
+│   │   │   └── source-text.ts
 │   │   ├── investigators/
 │   │   │   ├── candidates.ts
 │   │   │   └── portfolio.ts
@@ -271,6 +274,7 @@ nih-reporter-mcp-server/
 │   │   │   ├── input-notes.test.ts
 │   │   │   ├── investigator-name.test.ts
 │   │   │   ├── markdown-text.test.ts
+│   │   │   ├── opportunity-numbers.test.ts
 │   │   │   ├── optional-input.test.ts
 │   │   │   ├── organization-names.test.ts
 │   │   │   ├── project-filters-criteria.test.ts

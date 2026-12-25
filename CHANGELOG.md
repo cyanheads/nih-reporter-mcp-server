@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
+
+Country and activity code resolution, contract family lookup, funding amount spread, history caps, upstream text decoding, and filter/syntax notices.
+
 ## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-22
 
 Grant numbers and investigator names are read as papers cite them, funding totals take a group of investigators and report multi-year awards separately, and long publication-link lists are read in turns.
