@@ -36,7 +36,16 @@ export interface PossessiveTerm {
   words: string[];
 }
 
+/** Syntax in `text` that RePORTER ignores or reads literally instead of excluding or expanding. */
+export interface TextSyntaxHints {
+  hasExclusionSign: boolean;
+  hasWildcard: boolean;
+}
+
 const HAS_WORD = /[\p{L}\p{N}]/u;
+const WORD_START = /^[\p{L}\p{N}]/u;
+const WORD_CHAR = /^[\p{L}\p{M}\p{N}]/u;
+const WHITESPACE = /^\s/;
 
 /** Punctuation inside a word. The source splits the word there and looks for either half, unless it is quoted. */
 const INNER_PUNCTUATION = /[\p{L}\p{M}\p{N}][^\p{L}\p{M}\p{N}]+[\p{L}\p{N}]/u;
@@ -224,4 +233,80 @@ export function possessivesIn(text: string): PossessiveTerm[] {
     found.set(key, { typed, plain, words: [...new Set(words)] });
   }
   return [...found.values()];
+}
+
+function charAt(text: string, index: number): string {
+  const code = text.codePointAt(index);
+  return code === undefined ? '' : String.fromCodePoint(code);
+}
+
+function charBefore(text: string, index: number): string {
+  if (index <= 0) return '';
+  const prev = text.charCodeAt(index - 1);
+  if (prev >= 0xdc00 && prev <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1] ?? '';
+}
+
+/**
+ * Checks raw `text` in a single linear pass for unquoted leading `-`/`!` exclusion signs and `*`/`?` wildcards.
+ * Inspects unquoted source positions before tokenization strips standalone punctuation so stereochemical names
+ * such as `(-)-epigallocatechin` do not look like leading minus signs.
+ */
+export function textSyntaxHints(text: string): TextSyntaxHints {
+  const plain = text.replaceAll('\\', ' ');
+  let hasExclusionSign = false;
+  let hasWildcard = false;
+  let inQuotes = false;
+  let pendingQuotedExclusion = false;
+  let quotedHasWord = false;
+
+  for (let i = 0; i < plain.length; i++) {
+    const ch = plain[i];
+    if (ch === '"') {
+      if (inQuotes) {
+        if (pendingQuotedExclusion && quotedHasWord) hasExclusionSign = true;
+        inQuotes = false;
+        pendingQuotedExclusion = false;
+        quotedHasWord = false;
+      } else {
+        inQuotes = true;
+        quotedHasWord = false;
+      }
+      continue;
+    }
+
+    if (inQuotes) {
+      if (pendingQuotedExclusion && !quotedHasWord && WORD_START.test(charAt(plain, i))) {
+        quotedHasWord = true;
+      }
+    } else if (ch === '-' || ch === '!') {
+      const before = charBefore(plain, i);
+      const after = charAt(plain, i + 1);
+      if (i === 0 || WHITESPACE.test(before) || before === '(') {
+        if (WORD_START.test(after)) hasExclusionSign = true;
+        else if (after === '"') pendingQuotedExclusion = true;
+        else if (
+          after === '(' &&
+          (WORD_START.test(charAt(plain, i + 2)) || charAt(plain, i + 2) === '"')
+        ) {
+          hasExclusionSign = true;
+        }
+      }
+    }
+
+    if (!hasWildcard && (ch === '*' || ch === '?')) {
+      const beforeIsWord = WORD_CHAR.test(charBefore(plain, i));
+      const afterIsWord = WORD_START.test(charAt(plain, i + 1));
+      if (ch === '*' ? beforeIsWord !== afterIsWord : beforeIsWord && afterIsWord) {
+        hasWildcard = true;
+      }
+    }
+
+    if (hasExclusionSign && hasWildcard) break;
+  }
+
+  return { hasExclusionSign, hasWildcard };
 }

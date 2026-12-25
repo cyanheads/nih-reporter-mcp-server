@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_ERRORS } from '@/mcp-server/tools/upstream-errors.js';
 import { getReporterService, initReporterService } from '@/services/reporter/reporter-service.js';
 import { FULL_SOURCE_ROW } from '../../../fixtures/full-project.js';
-import { grantYear, person } from '../../../fixtures/lookup-rows.js';
+import { contractYear, grantYear, person } from '../../../fixtures/lookup-rows.js';
 import { publicationRow } from '../../../fixtures/source-rows.js';
 import { openCall } from '../../../helpers/calls.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
@@ -46,6 +46,8 @@ const PROJECTS = [
   grantYear(10_990_002, 'R21CA900078', 2012, {
     principal_investigators: [{ ...lead, profile_id: 99_100_009 }],
   }),
+  contractYear(10_990_010, '272201400008C-0-0-1', 2014, { award_amount: 200_000 }),
+  contractYear(10_990_011, '272201400008C-P00018-9999-1', 2020, { award_amount: 300_000 }),
 ];
 const LINKS = [38_000_001, 38_000_002, 38_000_003].map((pmid) =>
   publicationRow({ applid: 10_990_077, coreproject: 'P30AG900077', pmid }),
@@ -63,6 +65,10 @@ const ANSWERED: Record<ToolName, { input: object; name: string }[]> = {
         include_subprojects: true,
       },
     },
+    {
+      name: 'answers without optional row fields',
+      input: { text: 'tidal', limit: 1 },
+    },
   ],
   getProject: [
     {
@@ -73,6 +79,14 @@ const ANSWERED: Record<ToolName, { input: object; name: string }[]> = {
         publication_limit: 2,
       },
     },
+    {
+      name: 'answers with history_limit 0',
+      input: {
+        project: '5P30AG900077-12',
+        history_limit: 0,
+      },
+    },
+    { name: 'answers a base contract', input: { project: 'HHSN272201400008C' } },
     { name: 'answers a miss', input: { project: 'R01AG999999' } },
   ],
   links: [
@@ -145,9 +159,9 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
     },
     {
       reason: 'invalid_identifier',
-      input: { project_nums: ['75N93099D00001'] },
+      input: { project_nums: ['233-03-0034-10'] },
       recovery:
-        'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+        'Send grant numbers such as R01CA240638 or base contract numbers such as HHSN272201400008C or 75N93019C00051, one to an entry. For a full contract modification number or an appl_id use nihreporter_get_project.',
     },
     {
       reason: 'ambiguous_identifier',
@@ -179,6 +193,12 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
         'Send a name such as "Last, First", or a last name alone, and call nihreporter_search_projects again.',
     },
     {
+      reason: 'invalid_filter',
+      input: { opportunity_numbers: ['***'] },
+      recovery:
+        'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_search_projects again.',
+    },
+    {
       reason: 'offset_beyond_window',
       input: { text: 'tidal', offset: 15_000 },
       recovery:
@@ -190,7 +210,7 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       reason: 'invalid_identifier',
       input: { project: 'R01CA900' },
       recovery:
-        'Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
+        'Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, a base contract number such as HHSN272201400008C or 75N93019C00051, or a contract number copied whole from project_num. Find one with nihreporter_search_projects.',
     },
   ],
   links: [
@@ -231,6 +251,12 @@ const OWN_ERRORS: Record<ToolName, Declared[]> = {
       input: { pi_profile_id: 1, org_name: 'WESTERMOOR' },
       recovery:
         'Drop org_name and fiscal_years when sending pi_profile_id. For filtered rows use nihreporter_search_projects with pi_profile_ids, and for filtered totals nihreporter_analyze_funding with pi_profile_ids.',
+    },
+    {
+      reason: 'invalid_filter',
+      input: { pi_name: 'Quarrowby', org_name: '*' },
+      recovery:
+        'Send an organization name with letters or digits, such as "Mayo", or omit org_name, and call nihreporter_get_pi_portfolio again.',
     },
   ],
 };
@@ -369,6 +395,41 @@ describe.each(MODES)('$mode', ({ clamps, tools }) => {
         expect(nih.requests).toHaveLength(0);
       }
     });
+
+    if (name === 'getProject') {
+      it('handles history_limit above 500 and rejects negative values', async () => {
+        const above = await runToolContract(tool, {
+          project: 'P30AG900077',
+          history_limit: 501,
+        } as never);
+        if (clamps) {
+          expect(above.isError).not.toBe(true);
+          expect(above.structuredContent).toMatchObject({
+            clamped: [{ input: 'history_limit', requested: 501, applied: 500 }],
+          });
+          expect(textOf(above)).toContain('history_limit: 501 requested, 500 applied');
+        } else {
+          expect(above.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.InvalidParams,
+              message: expect.stringContaining('history_limit'),
+            },
+          });
+          expect(nih.requests).toHaveLength(0);
+        }
+
+        const negative = await runToolContract(tool, {
+          project: 'P30AG900077',
+          history_limit: -1,
+        } as never);
+        expect(negative.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.InvalidParams,
+            message: expect.stringContaining('history_limit'),
+          },
+        });
+      });
+    }
 
     it.each(OWN_ERRORS[name])(
       'says the way out of $reason',

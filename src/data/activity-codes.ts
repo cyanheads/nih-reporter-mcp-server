@@ -14,11 +14,18 @@ export interface ActivityCode {
 
 export const SOURCE =
   "NIH's activity code list (https://grants.nih.gov/funding/activity-codes), plus codes seen on RePORTER award rows";
-export const AS_OF = '2026-12-22';
+export const AS_OF = '2026-12-25';
 
 export const ACTIVITY_CODES: readonly ActivityCode[] = [
+  { code: 'A03', title: null, category: null, listed: false },
   { code: 'A11', title: null, category: null, listed: false },
+  { code: 'A19', title: null, category: null, listed: false },
   { code: 'A22', title: null, category: null, listed: false },
+  { code: 'A23', title: null, category: null, listed: false },
+  { code: 'A24', title: null, category: null, listed: false },
+  { code: 'B01', title: null, category: null, listed: false },
+  { code: 'B08', title: null, category: null, listed: false },
+  { code: 'B09', title: null, category: null, listed: false },
   {
     code: 'C06',
     title: 'Research Facilities Construction Grant',
@@ -26,12 +33,25 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     listed: true,
   },
   { code: 'D10', title: null, category: null, listed: false },
+  { code: 'D14', title: null, category: null, listed: false },
   { code: 'D15', title: null, category: null, listed: false },
+  { code: 'D18', title: null, category: null, listed: false },
   { code: 'D19', title: null, category: null, listed: false },
+  { code: 'D21', title: null, category: null, listed: false },
+  { code: 'D23', title: null, category: null, listed: false },
   { code: 'D24', title: null, category: null, listed: false },
   { code: 'D28', title: null, category: null, listed: false },
+  { code: 'D30', title: null, category: null, listed: false },
   { code: 'D31', title: null, category: null, listed: false },
+  { code: 'D32', title: null, category: null, listed: false },
+  { code: 'D33', title: null, category: null, listed: false },
+  { code: 'D34', title: null, category: null, listed: false },
+  { code: 'D35', title: null, category: null, listed: false },
+  { code: 'D36', title: null, category: null, listed: false },
+  { code: 'D37', title: null, category: null, listed: false },
   { code: 'D38', title: null, category: null, listed: false },
+  { code: 'D39', title: null, category: null, listed: false },
+  { code: 'D42', title: null, category: null, listed: false },
   {
     code: 'D43',
     title: 'International Research Training Grants',
@@ -80,6 +100,8 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'E03', title: null, category: null, listed: false },
+  { code: 'E10', title: null, category: null, listed: false },
   { code: 'E11', title: 'Grants for Public Health Special Projects', category: null, listed: true },
   {
     code: 'F05',
@@ -113,7 +135,9 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'F34', title: null, category: null, listed: false },
   { code: 'F35', title: null, category: null, listed: false },
+  { code: 'F36', title: null, category: null, listed: false },
   {
     code: 'F37',
     title: 'Medical Informatics Fellowships',
@@ -174,6 +198,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'G19', title: null, category: null, listed: false },
   {
     code: 'G20',
     title: 'Grants for Repair, Renovation and Modernization of Existing Research Facilities',
@@ -186,7 +211,10 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'H07', title: null, category: null, listed: false },
   { code: 'H13', title: 'Conferences Active', category: null, listed: true },
+  { code: 'H1N', title: null, category: null, listed: false },
+  { code: 'H1S', title: null, category: null, listed: false },
   { code: 'H23', title: 'Immunization Program', category: null, listed: true },
   { code: 'H25', title: 'Venereal Disease Control', category: null, listed: true },
   {
@@ -195,12 +223,14 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'H2N', title: null, category: null, listed: false },
   {
     code: 'H50',
     title: 'Maternal and Child Health Services Project, RB Funds Active',
     category: null,
     listed: true,
   },
+  { code: 'H54', title: null, category: null, listed: false },
   {
     code: 'H57',
     title: 'Indian Health Service Loan Repayment Program',
@@ -226,6 +256,9 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'H84', title: null, category: null, listed: false },
+  { code: 'H86', title: null, category: null, listed: false },
+  { code: 'H87', title: null, category: null, listed: false },
   { code: 'HD1', title: null, category: null, listed: false },
   {
     code: 'HD4',
@@ -234,8 +267,15 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     listed: true,
   },
   { code: 'HD5', title: null, category: null, listed: false },
+  { code: 'HD7', title: null, category: null, listed: false },
+  { code: 'HD8', title: null, category: null, listed: false },
   { code: 'HR1', title: null, category: null, listed: false },
+  { code: 'HR2', title: null, category: null, listed: false },
+  { code: 'HS1', title: null, category: null, listed: false },
+  { code: 'HS2', title: null, category: null, listed: false },
+  { code: 'HS4', title: null, category: null, listed: false },
   { code: 'HS5', title: null, category: null, listed: false },
+  { code: 'HS6', title: null, category: null, listed: false },
   {
     code: 'I01',
     title: 'Non-HHS Research Projects',
@@ -258,8 +298,10 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'IK4', title: null, category: null, listed: false },
   { code: 'IK6', title: null, category: null, listed: false },
   { code: 'IP1', title: null, category: null, listed: false },
+  { code: 'IS1', title: null, category: null, listed: false },
   { code: 'IU1', title: null, category: null, listed: false },
   {
     code: 'K00',
@@ -304,6 +346,8 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'K09', title: null, category: null, listed: false },
+  { code: 'K10', title: null, category: null, listed: false },
   { code: 'K11', title: null, category: null, listed: false },
   {
     code: 'K12',
@@ -318,6 +362,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     listed: true,
   },
   { code: 'K15', title: null, category: null, listed: false },
+  { code: 'K16', title: null, category: null, listed: false },
   { code: 'K17', title: null, category: null, listed: false },
   {
     code: 'K18',
@@ -422,7 +467,9 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'L16', title: null, category: null, listed: false },
   { code: 'L17', title: null, category: null, listed: false },
+  { code: 'L18', title: null, category: null, listed: false },
   {
     code: 'L30',
     title: 'Loan Repayment Program for Clinical Researchers',
@@ -462,6 +509,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
   { code: 'M01', title: 'General Clinical Research Centers Program', category: null, listed: true },
   { code: 'N01', title: null, category: null, listed: false },
   { code: 'N02', title: null, category: null, listed: false },
+  { code: 'N03', title: null, category: null, listed: false },
   { code: 'N43', title: null, category: null, listed: false },
   { code: 'N44', title: null, category: null, listed: false },
   {
@@ -470,12 +518,14 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Other Transactions',
     listed: true,
   },
+  { code: 'OT3', title: null, category: null, listed: false },
   {
     code: 'P01',
     title: 'Research Program Projects',
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'P09', title: null, category: null, listed: false },
   { code: 'P20', title: 'Exploratory Grants', category: 'Research and Development', listed: true },
   {
     code: 'P2C',
@@ -516,6 +566,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'P76', title: null, category: null, listed: false },
   {
     code: 'PF5',
     title: 'Collaborative International Research Project',
@@ -559,6 +610,11 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'R04', title: null, category: null, listed: false },
+  { code: 'R06', title: null, category: null, listed: false },
+  { code: 'R09', title: null, category: null, listed: false },
+  { code: 'R10', title: null, category: null, listed: false },
+  { code: 'R12', title: null, category: null, listed: false },
   { code: 'R13', title: 'Conference', category: 'Research and Development', listed: true },
   {
     code: 'R15',
@@ -578,6 +634,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'R19', title: null, category: null, listed: false },
   {
     code: 'R21',
     title: 'Exploratory/Developmental Grants',
@@ -785,6 +842,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'S03', title: null, category: null, listed: false },
   {
     code: 'S06',
     title: 'Tribal Biomedical Research Support',
@@ -809,6 +867,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'S14', title: null, category: null, listed: false },
   {
     code: 'S15',
     title: 'Small Instrumentation Grants Program',
@@ -877,6 +936,8 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'T03', title: null, category: null, listed: false },
+  { code: 'T06', title: null, category: null, listed: false },
   {
     code: 'T09',
     title: 'Scientific Evaluation',
@@ -896,6 +957,9 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     listed: true,
   },
   { code: 'T16', title: null, category: null, listed: false },
+  { code: 'T22', title: null, category: null, listed: false },
+  { code: 'T23', title: null, category: null, listed: false },
+  { code: 'T24', title: null, category: null, listed: false },
   {
     code: 'T32',
     title: 'Institutional National Research Service Award',
@@ -983,6 +1047,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'U14', title: null, category: null, listed: false },
   {
     code: 'U17',
     title:
@@ -1022,6 +1087,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'U1S', title: null, category: null, listed: false },
   {
     code: 'U1V',
     title:
@@ -1048,6 +1114,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'U26', title: null, category: null, listed: false },
   {
     code: 'U27',
     title: 'Surveillance of Complications of Hemophilia Cooperative Agreements',
@@ -1110,6 +1177,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research and Development',
     listed: true,
   },
+  { code: 'U40', title: null, category: null, listed: false },
   {
     code: 'U41',
     title: 'Biotechnology Resource Cooperative Agreements',
@@ -1251,6 +1319,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'U69', title: null, category: null, listed: false },
   {
     code: 'U75',
     title: 'National Cancer Registries Cooperative Agreements',
@@ -1305,12 +1374,18 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'U88', title: null, category: null, listed: false },
   {
     code: 'U90',
     title: 'Cooperative Agreements for Special Projects of National Significance (SPNS)',
     category: null,
     listed: true,
   },
+  { code: 'U94', title: null, category: null, listed: false },
+  { code: 'U95', title: null, category: null, listed: false },
+  { code: 'U96', title: null, category: null, listed: false },
+  { code: 'U97', title: null, category: null, listed: false },
+  { code: 'U98', title: null, category: null, listed: false },
   {
     code: 'UA1',
     title: 'AIDS Research Project Cooperative Agreement',
@@ -1373,8 +1448,11 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'UD3', title: null, category: null, listed: false },
   { code: 'UD5', title: null, category: null, listed: false },
   { code: 'UD6', title: null, category: null, listed: false },
+  { code: 'UD7', title: null, category: null, listed: false },
+  { code: 'UD8', title: null, category: null, listed: false },
   {
     code: 'UE1',
     title: 'Studies of Environmental Hazards and Health Effects',
@@ -1405,6 +1483,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'UF4', title: null, category: null, listed: false },
   {
     code: 'UF5',
     title: 'Collaborative International Cooperative Agreement',
@@ -1479,6 +1558,8 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: 'Research Training and Career Development',
     listed: true,
   },
+  { code: 'UR1', title: null, category: null, listed: false },
+  { code: 'UR3', title: null, category: null, listed: false },
   {
     code: 'UR6',
     title: 'Prevention Intervention Research on Substance Abuse in Children Cooperative Agreements',
@@ -1525,6 +1606,7 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     listed: true,
   },
   { code: 'X02', title: 'Preapplication', category: null, listed: true },
+  { code: 'X06', title: null, category: null, listed: false },
   {
     code: 'X98',
     title: 'Protection and Advocacy for Mentally Ill Individuals',
@@ -1537,6 +1619,20 @@ export const ACTIVITY_CODES: readonly ActivityCode[] = [
     category: null,
     listed: true,
   },
+  { code: 'Y01', title: null, category: null, listed: false },
+  { code: 'Z01', title: null, category: null, listed: false },
+  { code: 'Z02', title: null, category: null, listed: false },
+  { code: 'ZIA', title: null, category: null, listed: false },
+  { code: 'ZIB', title: null, category: null, listed: false },
+  { code: 'ZIC', title: null, category: null, listed: false },
+  { code: 'ZID', title: null, category: null, listed: false },
+  { code: 'ZIE', title: null, category: null, listed: false },
+  { code: 'ZIF', title: null, category: null, listed: false },
+  { code: 'ZIG', title: null, category: null, listed: false },
+  { code: 'ZIH', title: null, category: null, listed: false },
+  { code: 'ZII', title: null, category: null, listed: false },
+  { code: 'ZIJ', title: null, category: null, listed: false },
+  { code: 'ZIK', title: null, category: null, listed: false },
 ];
 
 export const ACTIVITY_CODE_BY_CODE: ReadonlyMap<string, ActivityCode> = new Map(

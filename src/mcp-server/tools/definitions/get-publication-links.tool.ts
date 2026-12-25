@@ -23,7 +23,12 @@ import { awardRowSchema } from '../funding-output.js';
 import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
 import { allOf, inline, integer, NOT_REPORTED, yesNo } from '../markdown-text.js';
 import { optionalList } from '../optional-input.js';
-import { type ProjectId, parseProjectId } from '../project-id.js';
+import {
+  contractBaseOf,
+  type ProjectId,
+  parseProjectId,
+  zeroFilledContractCore,
+} from '../project-id.js';
 import { contactOf, type ProjectRow, projectRowSchema, toProjectRow } from '../project-record.js';
 import { UPSTREAM_ERRORS } from '../upstream-errors.js';
 
@@ -69,7 +74,7 @@ const projectLinksSchema = z
       .string()
       .nullable()
       .describe(
-        'Core project number the links are filed under, which covers every year of the grant. Null for a contract, for an appl_id with no record, and for a number without an activity code that no grant or several have.',
+        'Core project number the links are filed under, which covers every year of the grant or 5-digit N contract. Null for contracts without core-number links, for an appl_id with no record, and for a number without an activity code that no grant or several have.',
       ),
     total_links: z
       .number()
@@ -234,8 +239,34 @@ function nameProject(
         guidance: read.note ?? null,
         short: read.number,
       };
-    case 'other':
-      return { core: null, input, key: read.projectNum, guidance: unfiled(read.projectNum) };
+    case 'contract':
+      if (read.zeroFilledCore) {
+        return {
+          core: read.zeroFilledCore,
+          input,
+          key: read.zeroFilledCore,
+          guidance: read.note ?? null,
+        };
+      }
+      return {
+        core: null,
+        input,
+        key: read.base,
+        guidance: unfiled(read.base),
+      };
+    case 'other': {
+      const base = contractBaseOf(read.projectNum);
+      const zeroFilled = base ? zeroFilledContractCore(base) : null;
+      if (zeroFilled) {
+        return { core: zeroFilled, input, key: zeroFilled, guidance: null };
+      }
+      return {
+        core: null,
+        input,
+        key: base ?? read.projectNum,
+        guidance: unfiled(read.projectNum),
+      };
+    }
     default: {
       const key = number ?? String(read?.applId);
       return {
@@ -644,22 +675,31 @@ export function buildGetPublicationLinksTool(gates: ToolGates) {
       );
     },
 
-    format: ({ articles, deferred, projects, truncated, unlinked_pmids }) => [
-      {
-        type: 'text',
-        text: [
-          '## Grant and article links',
-          '',
-          `- **Projects read:** ${projects.length === 0 ? 'none' : projects.length}`,
-          `- **Articles looked up:** ${articles.length === 0 ? 'none' : articles.length}`,
-          `- **Deferred:** ${deferred.length === 0 ? 'none' : deferred.map(inline).join(', ')}`,
-          `- **Unlinked PMIDs:** ${unlinked_pmids.length === 0 ? 'none' : unlinked_pmids.join(', ')}`,
-          `- **Truncated:** ${yesNo(truncated)}`,
-          '',
-          ...projects.flatMap(renderProjectLinks),
-          ...articles.flatMap(renderArticle),
-        ].join('\n'),
-      },
-    ],
+    format: ({ articles, deferred, projects, truncated, unlinked_pmids }) => {
+      const unlinked = new Set(unlinked_pmids);
+      return [
+        {
+          type: 'text',
+          text: [
+            '## Grant and article links',
+            '',
+            `- **Projects read:** ${projects.length === 0 ? 'none' : projects.length}`,
+            `- **Articles looked up:** ${articles.length === 0 ? 'none' : articles.length}`,
+            `- **Deferred:** ${deferred.length === 0 ? 'none' : deferred.map(inline).join(', ')}`,
+            `- **Unlinked PMIDs:** ${unlinked_pmids.length === 0 ? 'none' : unlinked_pmids.join(', ')}`,
+            `- **Truncated:** ${yesNo(truncated)}`,
+            '',
+            ...projects.flatMap(renderProjectLinks),
+            ...articles.flatMap((article) =>
+              article.linked === false &&
+              article.grants.length === 0 &&
+              unlinked.delete(article.pmid)
+                ? []
+                : renderArticle(article),
+            ),
+          ].join('\n'),
+        },
+      ];
+    },
   });
 }

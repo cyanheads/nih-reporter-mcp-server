@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import * as activityCodes from '@/data/activity-codes.js';
 import * as agencies from '@/data/agencies.js';
 import * as awardTypes from '@/data/award-types.js';
+import * as countries from '@/data/countries.js';
 import * as departments from '@/data/departments.js';
 import * as fundingMechanisms from '@/data/funding-mechanisms.js';
 import * as ics from '@/data/ics.js';
@@ -18,6 +19,7 @@ import * as usStates from '@/data/us-states.js';
 const { ACTIVITY_CODE_BY_CODE, ACTIVITY_CODES } = activityCodes;
 const { AGENCIES, AGENCY_BY_CODE } = agencies;
 const { AWARD_TYPE_BY_CODE, AWARD_TYPES } = awardTypes;
+const { COUNTRIES, COUNTRY_BY_CODE, UK_CONSTITUENT_NATIONS, US_TERRITORY_REFUSALS } = countries;
 const { DEPARTMENTS } = departments;
 const { FUNDING_MECHANISMS } = fundingMechanisms;
 const { IC_BY_CODE, ICS, ICS_BY_ABBREVIATION } = ics;
@@ -41,6 +43,7 @@ describe.each([
   { module: activityCodes, name: 'activity-codes', rows: ACTIVITY_CODES },
   { module: agencies, name: 'agencies', rows: AGENCIES },
   { module: awardTypes, name: 'award-types', rows: AWARD_TYPES },
+  { module: countries, name: 'countries', rows: COUNTRIES },
   { module: departments, name: 'departments', rows: DEPARTMENTS },
   { module: fundingMechanisms, name: 'funding-mechanisms', rows: FUNDING_MECHANISMS },
   { module: ics, name: 'ics', rows: ICS },
@@ -62,6 +65,7 @@ describe.each<{ key: string; lookup: ReadonlyMap<unknown, unknown>; rows: readon
   { key: 'code', lookup: ACTIVITY_CODE_BY_CODE, rows: ACTIVITY_CODES },
   { key: 'code', lookup: AGENCY_BY_CODE, rows: AGENCIES },
   { key: 'code', lookup: AWARD_TYPE_BY_CODE, rows: AWARD_TYPES },
+  { key: 'code', lookup: COUNTRY_BY_CODE, rows: COUNTRIES },
   { key: 'code', lookup: IC_BY_CODE, rows: ICS },
   { key: 'code', lookup: ORGANIZATION_TYPE_BY_CODE, rows: ORGANIZATION_TYPE_CODES },
   { key: 'id', lookup: SPENDING_CATEGORY_BY_ID, rows: SPENDING_CATEGORIES },
@@ -153,9 +157,11 @@ describe('agencies', () => {
 });
 
 describe('activity codes', () => {
-  it('has the 258 on NIH’s list and 41 seen only on award rows', () => {
+  it('has the 258 on NIH’s list and 137 seen only on award rows, sorted by code', () => {
     expect(ACTIVITY_CODES.filter(({ listed }) => listed)).toHaveLength(258);
-    expect(ACTIVITY_CODES.filter(({ listed }) => !listed)).toHaveLength(41);
+    expect(ACTIVITY_CODES.filter(({ listed }) => !listed)).toHaveLength(137);
+    const codes = ACTIVITY_CODES.map(({ code }) => code);
+    expect(codes).toEqual([...codes].sort());
   });
 
   it('titles every listed code and no other', () => {
@@ -176,7 +182,28 @@ describe('activity codes', () => {
     expect(ACTIVITY_CODE_BY_CODE.get(code)?.listed).toBe(true);
   });
 
-  it.each(['R29', 'N01', 'I01'])('knows %s', (code) => {
+  it.each([
+    'R29',
+    'N01',
+    'I01',
+    'Z01',
+    'Z02',
+    'ZIA',
+    'ZIB',
+    'ZIC',
+    'ZID',
+    'ZIE',
+    'ZIF',
+    'ZIG',
+    'ZIH',
+    'ZII',
+    'ZIJ',
+    'ZIK',
+    'R10',
+    'Y01',
+    'OT3',
+    'IS1',
+  ])('knows %s', (code) => {
     expect(ACTIVITY_CODE_BY_CODE.has(code)).toBe(true);
   });
 });
@@ -344,5 +371,87 @@ describe('states', () => {
     ['PR', 'Puerto Rico'],
   ])('names %s %s', (code, name) => {
     expect(US_STATE_BY_CODE.get(code)?.name).toBe(name);
+  });
+});
+
+describe('countries', () => {
+  const foldKey = (value: string) =>
+    value
+      .replace(/\p{M}+/gu, '')
+      .normalize('NFD')
+      .replace(/\p{M}+/gu, '')
+      .replace(/['’.]/g, '')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+
+  it('has 201 entries in capitals, sorted by code, with clean aliases and valid companions', () => {
+    expect(COUNTRIES).toHaveLength(201);
+    const codes = COUNTRIES.map(({ code }) => code);
+    expect(codes).toEqual([...codes].sort());
+    expect(COUNTRIES.filter(({ code }) => code !== code.toUpperCase())).toEqual([]);
+    for (const country of COUNTRIES) {
+      for (const alias of country.aliases ?? []) {
+        expect(alias).toBe(alias.trim());
+        expect(alias.length).toBeGreaterThan(0);
+      }
+      for (const companion of country.also ?? []) {
+        expect(COUNTRY_BY_CODE.has(companion)).toBe(true);
+      }
+    }
+  });
+
+  it('has no alias or spelling collision across countries and refused lists', () => {
+    const owners = new Map<string, string>();
+    const collisions: string[] = [];
+    const claim = (key: string, owner: string) => {
+      const held = owners.get(key);
+      if (held && held !== owner) collisions.push(`${key}: ${held} vs ${owner}`);
+      else owners.set(key, owner);
+    };
+    for (const country of COUNTRIES) {
+      for (const spelling of [country.code, country.name, ...(country.aliases ?? [])]) {
+        claim(foldKey(spelling), country.code);
+      }
+    }
+    for (const nation of UK_CONSTITUENT_NATIONS) claim(foldKey(nation), `UK:${nation}`);
+    for (const territory of US_TERRITORY_REFUSALS) {
+      for (const alias of territory.aliases) claim(foldKey(alias), `US:${territory.stateCode}`);
+    }
+    expect(collisions).toEqual([]);
+  });
+
+  it.each([
+    'TANZANIA U REP',
+    'CONGO DEM REP',
+    'DOMINICAN REP',
+    "COTE D'IVOIRE",
+    'SOUTH KOREA',
+    'KOREA REP OF',
+    'BURKINA',
+    'ST LUCIA',
+    'ST KITTS/NEVIS',
+    'TRINIDAD/TOBA',
+    'PAPUA N GUINEA',
+    'FED MICRONESIA',
+    'HONG KONG',
+    'TAIWAN',
+    'NEW CALEDONIA',
+    'CZECH REPUBLIC',
+    'TURKEY',
+    'RUSSIA',
+    'VIETNAM',
+    'ESWATINI',
+    'GAMBIA',
+    'BAHAMAS',
+    'GUINEA-BISSAU',
+    'MOLDOVA',
+    'SERBIA',
+    'IRAN',
+    'MYANMAR',
+    'NIGER',
+  ])('lists %s', (code) => {
+    expect(COUNTRY_BY_CODE.has(code)).toBe(true);
   });
 });

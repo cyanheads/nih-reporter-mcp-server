@@ -12,6 +12,7 @@ import {
   type ProjectRow,
   projectRecordSchema,
   projectRowSchema,
+  renderProjectRecord,
   toProjectRecord,
   toProjectRow,
 } from '@/mcp-server/tools/project-record.js';
@@ -19,6 +20,7 @@ import { UpstreamProjectSchema } from '@/services/reporter/reporter-schemas.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { FULL_RECORD, FULL_SOURCE_ROW } from '../../fixtures/full-project.js';
 import { asRequested, upstreamRow } from '../../helpers/award-rows.js';
+import { readBack } from '../../helpers/markdown.js';
 
 const FULL_UPSTREAM = UpstreamProjectSchema.parse(FULL_SOURCE_ROW);
 
@@ -423,6 +425,108 @@ describe('abstracts and relevance statements', () => {
   it('are otherwise whole, however long', () => {
     const long = Array.from({ length: 2_000 }, (_, index) => `Sentence ${index}.`).join(' ');
     expect(recordOf({ abstract_text: long }).abstract).toBe(long);
+  });
+
+  it('decodes Symbol PUA, entities, Windows-1252 C1 bytes, and NUL across abstract, phr, and preferred_terms', () => {
+    const cases: {
+      applId: number;
+      field: 'abstract_text' | 'phr_text';
+      raw: string;
+      want: string;
+    }[] = [
+      {
+        applId: 10_773_089,
+        field: 'abstract_text',
+        raw: 'responses (e.g. IL-1\uf062, TNF\uf061) to LPS',
+        want: 'responses (e.g. IL-1β, TNFα) to LPS',
+      },
+      {
+        applId: 9_879_925,
+        field: 'abstract_text',
+        raw: '\uf061-linolenic acid inhibits PPAR\uf067 activity',
+        want: 'α-linolenic acid inhibits PPARγ activity',
+      },
+      {
+        applId: 11_129_886,
+        field: 'abstract_text',
+        raw: 'controls \uf062-cell insulin secretion',
+        want: 'controls β-cell insulin secretion',
+      },
+      {
+        applId: 11_129_886,
+        field: 'phr_text',
+        raw: 'role of the clock in \uf062-cell insulin secretion',
+        want: 'role of the clock in β-cell insulin secretion',
+      },
+      {
+        applId: 8_553_847,
+        field: 'abstract_text',
+        raw: 'ACTH injection (5&#61549;g, ip)',
+        want: 'ACTH injection (5\u00b5g, ip)',
+      },
+      {
+        applId: 7_835_565,
+        field: 'abstract_text',
+        raw: 'metabolism and biology.  \r\n    \r\n\r\n\u0000',
+        want: 'metabolism and biology.',
+      },
+      {
+        applId: 9_237_879,
+        field: 'abstract_text',
+        raw: 'V3A (egocentric) \uf0e0 CIP \uf0e0 VPS',
+        want: 'V3A (egocentric) → CIP → VPS',
+      },
+      {
+        applId: 10_207_321,
+        field: 'abstract_text',
+        raw: 'trial of PROSTVAC\uf0d2 in patients',
+        want: 'trial of PROSTVAC® in patients',
+      },
+      {
+        applId: 9_153_773,
+        field: 'abstract_text',
+        raw: '&gt;80% inhibition and &lt;5% cell toxicity',
+        want: '>80% inhibition and <5% cell toxicity',
+      },
+      {
+        applId: 11_403_014,
+        field: 'abstract_text',
+        raw: 'via \x91viral mimicry\x92, wherein',
+        want: 'via ‘viral mimicry’, wherein',
+      },
+    ];
+    for (const { applId, field, raw, want } of cases) {
+      const record = recordOf({ appl_id: applId, [field]: raw });
+      const mapped = field === 'abstract_text' ? record.abstract : record.public_health_relevance;
+      expect(mapped, String(applId)).toBe(want);
+      expect(readBack(renderProjectRecord(record).join('\n')), String(applId)).toContain(want);
+    }
+  });
+
+  it('decodes &#8232; before splitting prose lines and keeps unknown entities like &CD38KO; intact', () => {
+    const record = recordOf({
+      abstract_text:
+        'rapid lymphocyte recovery.&#8232;\r\n\r\n2. Long term follow-up: double KO-ARH1KO&CD38KO; mice.\u0085Next line.',
+    });
+    expect(record.abstract).toBe(
+      'rapid lymphocyte recovery.\n\n2. Long term follow-up: double KO-ARH1KO&CD38KO; mice.\nNext line.',
+    );
+  });
+
+  it('decodes &apos; and numeric references in pref_terms before splitting on semicolons', () => {
+    const record = recordOf({
+      appl_id: 6_952_401,
+      pref_terms: 'DNA damage;Werner&apos;s syndrome;aging;5&#61549;g dose;&amp;lt;tag',
+    });
+    expect(record.preferred_terms).toEqual([
+      'DNA damage',
+      "Werner's syndrome",
+      'aging',
+      '5\u00b5g dose',
+      '&lt',
+      'tag',
+    ]);
+    expect(readBack(renderProjectRecord(record).join('\n'))).toContain("Werner's syndrome");
   });
 });
 

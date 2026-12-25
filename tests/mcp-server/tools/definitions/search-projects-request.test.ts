@@ -7,7 +7,7 @@
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FULL_RECORD, FULL_SOURCE_ROW } from '../../../fixtures/full-project.js';
-import { grantYear } from '../../../fixtures/lookup-rows.js';
+import { contractYear, grantYear, person } from '../../../fixtures/lookup-rows.js';
 import { projectRow, projectRows } from '../../../fixtures/source-rows.js';
 import { settle, useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
@@ -185,6 +185,7 @@ describe('pi_name as papers and CVs write it', () => {
       criteria: [
         { last_name: 'Marrowby', first_name: 'Q' },
         { last_name: 'QT', first_name: 'Marrowby' },
+        { last_name: 'QT', middle_name: 'Marrowby' },
       ],
       notice:
         '"QT" was read as a name and as initials. For the initials RePORTER was asked for the last name "Marrowby" and a first name with Q in it, but not for the T, which nihreporter_get_pi_portfolio checks. If it is only a name, write it as "Qt".',
@@ -228,12 +229,48 @@ describe('pi_name as papers and CVs write it', () => {
     expect(applied(answer).pi_name).toEqual([expected.pi_name]);
   });
 
+  it.each(['Cijiang HE', 'HE Cijiang'])(
+    'finds a middle-name investigator for "%s" in the same pi_names request',
+    async (pi_name) => {
+      serve(nih, {
+        projects: [
+          grantYear(11_428_811, 'I01BX006837', 2027, {
+            principal_investigators: [person('John', 'He', 7_529_577, { middle: 'Cijiang' })],
+            project_num: '5I01BX006837-03',
+          }),
+        ],
+      });
+      const answer = await search({ pi_name });
+      expect(nih.requests).toHaveLength(1);
+      expect(lastBody()?.criteria.pi_names).toEqual([
+        { last_name: 'Cijiang', first_name: 'H' },
+        { last_name: 'HE', first_name: 'Cijiang' },
+        { last_name: 'HE', middle_name: 'Cijiang' },
+      ]);
+      expect(answer.total).toBe(1);
+      expect(answer.projects[0]).toMatchObject({
+        appl_id: 11_428_811,
+        project_num: '5I01BX006837-03',
+      });
+      expect(answer.notice).toContain('"HE" was read as a name and as initials.');
+      expect(answer.text).toContain('John Cijiang He');
+      expect(answer.text).toContain('5I01BX006837-03');
+    },
+  );
+
   it('adds to the advice on a name that finds nothing', async () => {
     nih.projects([]);
     const { notice } = await search({ pi_name: 'Quillon Marrowby, PhD' });
     expect(notice).toBe(
       'No award-years matched that name. Try the last name alone, or nihreporter_get_pi_portfolio to list candidates. "PhD" was left out, so the name searched was "Quillon Marrowby".',
     );
+
+    const missing = await search({ pi_name: 'Cijiang HE' });
+    expect(missing.total).toBe(0);
+    expect(missing.projects).toEqual([]);
+    expect(missing.notice).toContain('No award-years matched that name.');
+    expect(missing.notice).toContain('"HE" was read as a name and as initials.');
+    expect(missing.text).toContain('"HE" was read as a name and as initials.');
   });
 
   it.each([
@@ -244,6 +281,8 @@ describe('pi_name as papers and CVs write it', () => {
     'Marrow-Fenn, Adolfo',
     'Marrow Fenn, Adolfo',
     'JOHN LEE',
+    'He C',
+    'Li X',
     'Lin Yi Ma',
   ])('says nothing about "%s"', async (pi_name) => {
     nih.projects([projectRow()]);
@@ -531,6 +570,57 @@ describe('grant numbers as papers write them', () => {
   });
 });
 
+describe('base contract numbers in project_nums', () => {
+  it('normalizes HHSN, expands 5-digit N bases, and keeps off-family substring hits with a notice', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(10_000_071, 'HHSN263201200031I-01', 2013),
+        contractYear(10_000_072, '263201200031I-0-27100001-1', 2017),
+        contractYear(10_000_073, 'N01HC95160-16-0-0', 2007, { core_project_num: 'N01HC95160-' }),
+        contractYear(10_000_074, 'GS-10F-0050L/HHSP233201500115G', 2018),
+      ],
+    });
+
+    const contractSearch = await search({
+      project_nums: ['HHSN263201200031I', 'N01HC95160'],
+    });
+    expect(lastBody()?.criteria.project_nums).toEqual([
+      '263201200031I',
+      'N01HC95160',
+      'N01HC095160',
+    ]);
+    expect(contractSearch.projects).toHaveLength(3);
+    expect(contractSearch.unmatched_values).toEqual([]);
+    expect(contractSearch.notice).toBeUndefined();
+    expect(contractSearch.code_resolution).toEqual([
+      {
+        input: 'project_nums',
+        value: 'HHSN263201200031I',
+        sent_as: '263201200031I',
+        status: 'normalized',
+        note: 'The HHSN prefix was dropped so 263201200031I matches both prefixed and unprefixed RePORTER rows.',
+      },
+      {
+        input: 'project_nums',
+        value: 'N01HC95160',
+        sent_as: 'N01HC095160',
+        status: 'normalized',
+        note: 'Added alongside N01HC95160 because RePORTER filed pre-FY2007 award-years under N01HC095160.',
+      },
+    ]);
+
+    const offFamily = await search({ project_nums: ['HHSP233201500115G'] });
+    expect(offFamily.total).toBe(1);
+    expect(offFamily.projects).toHaveLength(1);
+    expect(offFamily.unmatched_values).toEqual([
+      { filter: 'project_nums', value: 'HHSP233201500115G' },
+    ]);
+    expect(offFamily.notice).toContain('RePORTER matches project_nums as substrings');
+    expect(offFamily.notice).toContain('"GS-10F-0050L/HHSP233201500115G"');
+    expect(offFamily.text).toContain('GS-10F-0050L/HHSP233201500115G');
+  });
+});
+
 describe('text with an apostrophe', () => {
   it('is sent in both spellings, shown as typed, and the plain name is offered', async () => {
     nih.projects([projectRow()]);
@@ -557,6 +647,116 @@ describe('text with an apostrophe', () => {
   ] as const)('has nothing to add to $text', async (input) => {
     nih.projects([projectRow()]);
     expect((await search(input)).notice).toBeUndefined();
+  });
+});
+
+describe('text with exclusion signs or wildcards', () => {
+  it.each<{ expectedSearchText: string; text: string; text_operator: 'advanced' | 'and' | 'or' }>([
+    { text: 'cancer -breast', text_operator: 'and', expectedSearchText: 'cancer -breast' },
+    { text: 'cancer -breast', text_operator: 'or', expectedSearchText: 'cancer -breast' },
+    { text: 'cancer -breast', text_operator: 'advanced', expectedSearchText: 'cancer AND -breast' },
+    { text: 'cancer !breast', text_operator: 'and', expectedSearchText: 'cancer !breast' },
+    { text: '-breast cancer', text_operator: 'and', expectedSearchText: '-breast cancer' },
+    { text: '(-breast)', text_operator: 'and', expectedSearchText: '-breast' },
+    {
+      text: 'cancer -"breast cancer"',
+      text_operator: 'and',
+      expectedSearchText: 'cancer AND "breast cancer"',
+    },
+  ])(
+    'emits an exclusion notice for $text ($text_operator) without changing the query',
+    async ({ expectedSearchText, text, text_operator }) => {
+      nih.projects([projectRow()]);
+      const answer = await search({ text, text_operator });
+      expect(lastBody()?.criteria.advanced_text_search).toMatchObject({
+        operator: text_operator,
+        search_text: expectedSearchText,
+      });
+      expect(answer.notice).toContain('NOT');
+      expect(answer.notice).toContain('text_operator "advanced"');
+      expect(answer.text).toContain('text_operator "advanced"');
+    },
+  );
+
+  it.each([
+    'immunotherap*',
+    'neuro*',
+    '*kinase',
+    'gene*',
+    'tum?r',
+    '(neuro*)',
+    '"immunotherap* trial"',
+  ])('emits a wildcard notice for %j without refusing', async (text) => {
+    nih.projects([projectRow()]);
+    const answer = await search({ text });
+    expect(answer.notice).toMatch(/wildcard/i);
+    expect(answer.notice).toContain('OR');
+    expect(answer.text).toContain('OR');
+  });
+
+  it('combines both notices when exclusion sign and wildcard appear together', async () => {
+    nih.projects([projectRow()]);
+    const answer = await search({ text: 'immunotherap* -breast' });
+    expect(answer.notice).toContain('NOT');
+    expect(answer.notice).toMatch(/wildcard/i);
+    expect(answer.text).toContain('NOT');
+    expect(answer.text).toMatch(/wildcard/i);
+  });
+
+  it.each([
+    'What drives metastasis?',
+    'p53?',
+    'HLA-A*02:01',
+    'CYP2D6*4',
+    '(-)-epigallocatechin',
+    'cancer - breast',
+    '"cancer -breast"',
+    'cancer * breast',
+    'CD4+',
+    'Ca2+',
+    'COVID-19',
+    'beta-1',
+    'alpha-1',
+    'T-cell',
+    '(1-4)',
+    "3'-UTR",
+  ])('emits no syntax notice for %j', async (text) => {
+    nih.projects([projectRow()]);
+    expect((await search({ text })).notice).toBeUndefined();
+  });
+});
+
+describe('opportunity_numbers normalization and refusal', () => {
+  it('normalizes spaces and reports them in code_resolution and applied_filters', async () => {
+    nih.projects([projectRow({ opportunity_number: 'PAR-21-035' })]);
+    const answer = await search({ opportunity_numbers: ['PAR 21-035'] });
+    expect(lastBody()?.criteria.opportunity_numbers).toEqual(['PAR-21-035']);
+    expect(applied(answer).opportunity_numbers).toEqual(['PAR-21-035']);
+    expect(answer.code_resolution).toMatchObject([
+      {
+        input: 'opportunity_numbers',
+        value: 'PAR 21-035',
+        sent_as: 'PAR-21-035',
+        status: 'normalized',
+      },
+    ]);
+    expect(answer.unmatched_values).toEqual([]);
+    expect(answer.notice).toBeUndefined();
+  });
+
+  it('refuses punctuation-only opportunity_numbers and org_names with invalid_filter', async () => {
+    for (const input of [
+      { opportunity_numbers: ['***'] },
+      { opportunity_numbers: ['-'] },
+      { org_names: ['*'] },
+      { org_names: ['-'], org_match: 'exact' as const },
+    ]) {
+      const { data, text } = await failureOf(TOOLS.search, input);
+      expect(data.reason).toBe('invalid_filter');
+      expect(data.recovery?.hint).toContain('nihreporter_search_projects');
+      expect(text).toContain('nihreporter_search_projects');
+    }
+    expect(nih.requests).toHaveLength(0);
   });
 });
 

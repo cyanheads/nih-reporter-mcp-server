@@ -4,6 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { toProjectRecord } from '@/mcp-server/tools/project-record.js';
 import {
   AWARD_ROW_FIELDS,
   AWARD_YEAR_COLUMNS,
@@ -12,13 +13,16 @@ import {
   COHORT_COLUMNS,
   COHORT_MEMBER_COLUMNS,
   type Column,
+  cleanText,
   includeFields,
+  personName,
   toAwardRow,
 } from '@/services/funding/award-row.js';
 import { UpstreamProjectSchema } from '@/services/reporter/reporter-schemas.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { FULL_SOURCE_ROW } from '../../fixtures/full-project.js';
 import { asRequested, upstreamRow } from '../../helpers/award-rows.js';
+import { cpuStopwatch } from '../../helpers/cpu.js';
 
 const mapped = (overrides: Partial<UpstreamProject> = {}) => toAwardRow(upstreamRow(overrides));
 
@@ -309,10 +313,56 @@ describe('project_key', () => {
   });
 
   it.each([
-    { what: 'a contract', core: 'HHSN9990', num: '75N99900D00001-0-1' },
+    {
+      what: 'a Shape 2 contract',
+      core: 'HHSN9990',
+      num: '75N99900D00001-0-1',
+      key: '75N99900D00001',
+    },
+    {
+      what: 'no core number on a Shape 2 contract',
+      core: null,
+      num: '75N99900D00001-0-1',
+      key: '75N99900D00001',
+    },
+    {
+      what: 'a Shape 1 unprefixed contract',
+      core: '27220140000',
+      num: '272201400008C-P00018-9999-1',
+      key: '272201400008C',
+    },
+    {
+      what: 'a Shape 1 HHSN-prefixed contract',
+      core: 'HSN26320120',
+      num: 'HHSN263201200031I-01',
+      key: '263201200031I',
+    },
+    {
+      what: 'a Shape 1 HHSP task order with a space',
+      core: 'HHSP2332015',
+      num: 'HHSP233201500059I/ HHSP23337010T',
+      key: 'HHSP233201500059I',
+    },
+    {
+      what: 'a FY2007+ 5-digit N contract',
+      core: 'N01HC95160-',
+      num: 'N01HC95160-16-0-0',
+      key: 'N01HC95160',
+    },
+  ])('is the normalized base contract number for $what', ({ core, key, num }) => {
+    expect(mapped({ core_project_num: core, project_num: num }).project_key).toBe(key);
+  });
+
+  it.each([
+    {
+      what: 'a GSA schedule order containing an HHSP substring',
+      core: 'GS-10F-0050',
+      num: 'GS-10F-0050L/HHSP233201500115G',
+    },
+    { what: 'an older numeric contract', core: '33-03-0034-', num: '233-03-0034-10' },
     { what: 'five serial digits', core: 'R01CA90001', num: '5R01CA90001-03' },
     { what: 'seven serial digits', core: 'R01CA9000012', num: '5R01CA9000012-03' },
-    { what: 'no core number', core: null, num: '75N99900D00001-0-1' },
+    { what: 'no core number on a non-family contract', core: null, num: '233-03-0034-10' },
   ])('is the full award number for $what', ({ core, num }) => {
     expect(mapped({ core_project_num: core, project_num: num }).project_key).toBe(num);
   });
@@ -439,4 +489,185 @@ describe('staged columns', () => {
       expect(staged).not.toContain(narrative);
     }
   });
+});
+
+describe('source text decoding in cleanText, personName, and toAwardRow', () => {
+  it.each([
+    {
+      name: 'Symbol Greek alpha/beta/gamma',
+      raw: 'IL-1\uf062, TNF\uf061, PPAR\uf067',
+      want: 'IL-1β, TNFα, PPARγ',
+    },
+    { name: 'numeric entity followed by Symbol micro sign', raw: '5&#61549;g', want: '5\u00b5g' },
+    {
+      name: 'hex entity',
+      raw: '&#x3b1;-synuclein and &#X3B2;-amyloid',
+      want: 'α-synuclein and β-amyloid',
+    },
+    {
+      name: 'Symbol disambiguations (space, Delta, Omega, micro, fraction)',
+      raw: 'a\uf020b \uf044 \uf057 \uf06d 1\uf0a42',
+      want: 'a b \u0394 \u03a9 \u00b5 1\u20442',
+    },
+    {
+      name: 'Symbol and Wingdings overrides',
+      raw: 'A \uf0e0 B PROSTVAC\uf0d2\uf0e2 \uf0d3\uf0e3 \uf0d4\uf0e4 x\uf0bey \uf0a7 \uf0d8 \uf0fc',
+      want: 'A → B PROSTVAC®® ©© ™\u2122 x—y ▪ ➢ ✓',
+    },
+    {
+      name: 'omitted Corporate PUA and other private-use chars become replacement char',
+      raw: 'a\uf060b\uf0bdc\uf0e6d\ue000e\u{f0000}f',
+      want: 'a\ufffdb\ufffdc\ufffdd\ufffde\ufffdf',
+    },
+    {
+      name: 'XML named entities',
+      raw: '&gt;80% &amp; &lt;5% &quot;ok&quot; Werner&apos;s',
+      want: '>80% & <5% "ok" Werner\'s',
+    },
+    {
+      name: 'single-pass decode never double-decodes',
+      raw: '&amp;lt; &amp;#61549; &amp;amp;',
+      want: '&lt; &#61549; &amp;',
+    },
+    {
+      name: 'unknown entities stay untouched',
+      raw: 'double KO-ARH1KO&CD38KO; mice',
+      want: 'double KO-ARH1KO&CD38KO; mice',
+    },
+    { name: 'NUL entities and raw NUL bytes are dropped', raw: 'end&#0;&#x0;\u0000', want: 'end' },
+    {
+      name: 'out-of-range and surrogate numeric references stay untouched without throwing',
+      raw: '&#55296; &#57343; &#9999999; &#x110000;',
+      want: '&#55296; &#57343; &#9999999; &#x110000;',
+    },
+    {
+      name: 'raw lone surrogates become replacement char',
+      raw: 'hi\ud800lo\udfffend',
+      want: 'hi\ufffdlo\ufffdend',
+    },
+    {
+      name: 'Windows-1252 C1 bytes map to Unicode and unassigned bytes drop',
+      raw: '\x80100 \x91viral mimicry\x92 \x93hi\x94 \x96 \x97\x81\x8d\x8f\x90\x9d',
+      want: '€100 ‘viral mimicry’ “hi” – —',
+    },
+    {
+      name: 'U+0085 stays whitespace rather than becoming an ellipsis',
+      raw: 'first\u0085second',
+      want: 'first second',
+    },
+    {
+      name: 'other C0 and DEL controls are dropped while whitespace controls collapse',
+      raw: 'a\x01\x07\x08\x0e\x1f\x7fb\tc\nd\re\vf\fg',
+      want: 'ab c d e f g',
+    },
+    { name: 'numeric EN SPACE collapses as whitespace', raw: 'a&#8194;b', want: 'a b' },
+  ])('decodes $name', ({ raw, want }) => {
+    expect(cleanText(raw)).toBe(want);
+  });
+
+  it('returns null when decoding leaves only dropped controls or whitespace', () => {
+    expect(cleanText('\u0000\x01\x81&#0;\uf020')).toBeNull();
+  });
+
+  it('decodes investigator names and staged award_years text columns', () => {
+    expect(
+      personName({
+        first_name: 'Ren\u00e9',
+        middle_name: '\x91A\x92',
+        last_name: 'O&apos;Neil\u0000',
+      }),
+    ).toBe("René ‘A’ O'Neil");
+    expect(
+      mapped({
+        organization: { org_name: 'ST. JUDE CHILDREN&apos;S HOSPITAL\u0000' },
+        project_title: 'Role of TNF\uf061 &amp; IL-1\uf062 in \x91viral mimicry\x92',
+      }),
+    ).toMatchObject({
+      org_name: "ST. JUDE CHILDREN'S HOSPITAL",
+      title: 'Role of TNFα & IL-1β in ‘viral mimicry’',
+    });
+  });
+
+  it('scales linearly with input length across entities, private-use runs, and line breaks', () => {
+    const sizes = [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000] as const;
+    const shapes: { build: (n: number) => string; name: string; run: (value: string) => void }[] = [
+      {
+        name: 'repeated ampersands',
+        build: (n) => '&'.repeat(n),
+        run: (value) => {
+          cleanText(value);
+        },
+      },
+      {
+        name: 'repeated numeric-reference starts',
+        build: (n) => '&#'.repeat(n / 2),
+        run: (value) => {
+          cleanText(value);
+        },
+      },
+      {
+        name: 'unclosed reference text',
+        build: (n) => `&${'a'.repeat(n - 1)}`,
+        run: (value) => {
+          cleanText(value);
+        },
+      },
+      {
+        name: 'private-use runs',
+        build: (n) => '\uf061\uf062\ue000'.repeat(Math.ceil(n / 3)).slice(0, n),
+        run: (value) => {
+          cleanText(value);
+        },
+      },
+      {
+        name: 'section markers before a line break',
+        build: (n) => `${'§1 x'.repeat(Math.floor(n / 4))}\ny`,
+        run: (value) => {
+          cleanText(value);
+          toProjectRecord({ appl_id: 1, fiscal_year: 2024, abstract_text: value });
+        },
+      },
+      {
+        name: 'blank CRLF lines',
+        build: (n) => '  \r\n'.repeat(Math.floor(n / 4)),
+        run: (value) => {
+          cleanText(value);
+          toProjectRecord({ appl_id: 1, fiscal_year: 2024, abstract_text: value });
+        },
+      },
+    ];
+
+    const measure = (run: (value: string) => void, input: string, size: number): number => {
+      const repeats = size <= 20_000 ? 5 : 3;
+      const inner = Math.max(1, Math.floor(40_000 / size));
+      let best = Number.POSITIVE_INFINITY;
+      for (let r = 0; r < repeats; r++) {
+        const cpuMs = cpuStopwatch();
+        for (let i = 0; i < inner; i++) run(input);
+        const perCall = cpuMs() / inner;
+        if (perCall < best) best = perCall;
+      }
+      return best;
+    };
+
+    // Warm up JIT before sampling.
+    for (const { build, run } of shapes) {
+      run(build(1_000));
+      run('a'.repeat(1_000));
+    }
+
+    for (const { build, name, run } of shapes) {
+      const times = sizes.map((size) => {
+        const baseline = measure(run, 'a'.repeat(size), size);
+        const candidate = measure(run, build(size), size);
+        return { baseline, candidate, size };
+      });
+      const first = times[0]!;
+      const last = times.at(-1)!;
+      const spanRatio = last.candidate / Math.max(first.candidate, 1e-3);
+      const baselineSpanRatio = last.baseline / Math.max(first.baseline, 1e-3);
+      expect(spanRatio, `${name} full-span ratio`).toBeLessThan(256);
+      expect(baselineSpanRatio, `${name} baseline span ratio`).toBeLessThan(256);
+    }
+  }, 0);
 });

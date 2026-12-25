@@ -4,7 +4,7 @@ description: Answer NIH funding questions with the nihreporter_* tools without d
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -20,9 +20,10 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 | Core project number (`R01CA240638`) | Search rows, publication links | nihreporter_get_project, nihreporter_get_publication_links, and the `project_nums` filter of nihreporter_search_projects and nihreporter_analyze_funding |
 | `appl_id` | Search rows, a grant's funding history | nihreporter_get_project, for that exact award-year |
 | Grant number from a paper (`P30 CA16042`, `CA240638`) | Acknowledgments, grant lists | The same places as a core project number. Read the `note` or `guidance` for digits filled in or letters corrected. Without the activity code several grants can share it: send the one meant, or all of them |
+| Base contract number (`HHSN272201400008C`, `75N93019C00051`, `N01HC95160`) | `project_num` on search rows, contract citations | nihreporter_get_project, and the `project_nums` filter of nihreporter_search_projects and nihreporter_analyze_funding (full modification and non-family contract numbers go to nihreporter_get_project alone) |
 | `profile_id` | `investigators` on search rows, nihreporter_get_pi_portfolio candidates and co-investigators | nihreporter_get_pi_portfolio as `pi_profile_id`, nihreporter_search_projects and nihreporter_analyze_funding in `pi_profile_ids` |
 | PMID | nihreporter_get_publication_links, nihreporter_get_project | A literature tool, or `pmids` of nihreporter_get_publication_links for the article's other grants |
-| Opportunity number (`PAR-18-560`) | `opportunity_number` on search rows | The `opportunity_numbers` filter of nihreporter_search_projects and nihreporter_analyze_funding, for everything funded under one announcement |
+| Opportunity number (`PAR-18-560`) | `opportunity_number` on search rows | The `opportunity_numbers` filter of nihreporter_search_projects and nihreporter_analyze_funding. Matches case-insensitive substrings with `*` wildcards (spaces inside one number are joined with hyphens; space-separated whole numbers are split), so send full numbers |
 | Study section code (`CIDH`) | `study_section.code` on search rows | The `study_sections` filter of the same two tools, for what a panel has funded |
 | `canvas_id` | nihreporter_analyze_funding | The same tool again, then nihreporter_dataframe_describe and nihreporter_dataframe_query |
 
@@ -32,6 +33,7 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 
 - **Never add up search rows.** A grant repeats in every year it was funded, and a center's subprojects sit inside their parent's amount. nihreporter_analyze_funding counts each dollar once.
 - **Null is not zero.** Check `award_years_without_amount` before comparing agencies or decades. HRSA, SAMHSA, and VA awards never carry an amount, and neither do some awards of the earliest years.
+- **Read the spread beside the median.** Totals and groups carry `award_amount_spread` (`p25`/`p75` and `min`/`max`) beside `median_award_amount`. Prefer quartiles over `min` alone, since about 0.4% of rows carry a $1 placeholder.
 - **Don't compare the current fiscal year with a finished one.** It runs from October to September and is still being awarded.
 - **One amount can pay for several years.** When `multiyear_award_years` is above zero, take `multiyear_award_amount` out of each group before you compare years. Null there means RePORTER doesn't say, as before FY2010. `is_multiyear` false is RePORTER's `N`, which some awards paid for several years carry too.
 - **Some rows have no organization type.** NIH laboratories, organizations outside the US, and many contracts, university contracts included, sit under a null key in `organization_type`. Report that group beside a university share.
@@ -46,6 +48,7 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 - **A university can be filed under another name.** Read `unmatched_values`, and check `organization` on a few rows, before comparing institutions. Null there means the names weren't checked, not that they all matched: a search checks only when one page holds every match, and an analysis only once it is complete. A campus may sit under its system's name, and `&` doesn't match `AND`.
 - **One full name can total several universities.** `Washington University` also finds the University of Washington. Read the `notice` that lists what a name matched, and set `org_match` "exact" with names copied from rows to keep only some.
 - **A grant can change activity code and keep its serial number.** Read `related_projects` before saying when a grant began or what it received in all. K99 to R00 is the common case.
+- **RePORTER carries no termination mark.** A `project_end` earlier than a prior award-year planned can also mean a transfer to another institution, an early renewal, or a relinquished grant, and `award_amount` can stay as first awarded.
 
 ### Before calling awards new
 
@@ -56,7 +59,7 @@ Not here: applications that weren't funded, patents, clinical studies, and anyth
 - **"No record" never means "never funded".** RePORTER gives the same answer for a mistyped number, an unfunded application, and a number that never existed.
 - **A missing link isn't evidence of no NIH support**, and a link isn't proof that the grant paid for the work. Center grants carry thousands of links, of which only the newest 10,000 can be read.
 - **An award can hold every word and still not match.** All the words have to meet in one place: its title, its abstract, or its indexed terms. Before calling a topic unfunded, try fewer words or `text_operator` "or".
-- **Spelling counts in `text`.** Accents and a final `'s` have to match: `Guillain-Barré` misses about half of what `Guillain-Barre` finds, and `Parkinson's` doesn't find `Parkinson`. Search both forms, as in `(Parkinson's OR Parkinson)` with `text_operator` "advanced". Straight and curly apostrophes are both searched for you.
+- **Spelling counts in `text`.** Singular and plural, accents, and a final `'s` are different words: `Guillain-Barré` misses about half of what `Guillain-Barre` finds, and `Parkinson's` doesn't find `Parkinson`. There are no `*` or `?` wildcards, and a leading `-` or `!` does not exclude a word (use `NOT` with `text_operator` "advanced"). Search word forms together, as in `(Parkinson's OR Parkinson)` with `text_operator` "advanced". Straight and curly apostrophes are both searched for you.
 - **Spending categories have gaps.** NIH assigns them to its own awards only, from FY2008, and only after a year closes. A year with no categorized award can mean missing data, not zero funding.
 - **A center usually matches a category or a topic through its subprojects.** Set `include_subprojects` when listing what a category or topic funds. nihreporter_analyze_funding already accounts for this.
 

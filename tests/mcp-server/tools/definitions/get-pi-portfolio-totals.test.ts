@@ -105,6 +105,7 @@ describe('the totals', () => {
       total_award_amount: 1_365_000,
       award_years_without_amount: 1,
       median_award_amount: 50_000,
+      award_amount_spread: { min: 5_000, p25: 10_000, p75: 300_000, max: 1_000_000 },
       multiyear_award_years: 0,
       multiyear_award_amount: null,
       multiyear_unknown_award_years: 0,
@@ -256,7 +257,7 @@ describe('the projects', () => {
         is_active: false,
       },
       {
-        project_key: 'HHSN261201200001C',
+        project_key: '261201200001C',
         title: 'Contract work in 2012',
         activity_code: 'N01',
         administering_ic: 'NCI',
@@ -327,6 +328,20 @@ describe('the projects', () => {
     const { projects: _one, text: _cutText, truncated: _cut, ...figuresOfCut } = cut;
     expect(figuresOfCut).toEqual(figures);
     expect(figuresOfCut.project_count).toBe(4);
+  });
+
+  it('label the projects active column as Budget period active while keeping Candidates and Totals labels', async () => {
+    serve(nih, { links: LINKS, projects: AWARDS });
+    const { text } = await getPortfolio({ pi_name: 'Quarrowby' });
+    const projectsTableHeader = text.split('\n').find((line) => line.startsWith('| Project |'));
+    const candidatesTableHeader = text
+      .split('\n')
+      .find((line) => line.startsWith('| Profile id | Name | Match |'));
+    expect(projectsTableHeader).toContain('| Budget period active |');
+    expect(projectsTableHeader).not.toContain('| Active |');
+    expect(candidatesTableHeader).toContain('| Active award |');
+    expect(text).toContain('**Active award-years:**');
+    expect(text).toContain('**Active award amount:**');
   });
 });
 
@@ -451,6 +466,32 @@ describe('the linked articles', () => {
     expect(publication_links).toBeNull();
     expect(totals?.total_award_amount).toBe(10_000);
     expect(nih.requests).toHaveLength(1);
+  });
+
+  it('count linked articles for 5-digit N contracts using their 6-digit zero-filled core', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(11_100_099, 'N01HC95160-16-0-0', 2007, {
+          award_amount: 100_000,
+          core_project_num: 'N01HC95160-',
+          principal_investigators: [wren],
+        }),
+        contractYear(11_100_100, 'N01HC95160-27-0-1', 2015, {
+          award_amount: 200_000,
+          core_project_num: 'N01HC95160-',
+          principal_investigators: [wren],
+        }),
+      ],
+      links: [
+        publicationRow({ coreproject: 'N01HC095160', pmid: 35_000_011 }),
+        publicationRow({ coreproject: 'N01HC095160', pmid: 35_000_012 }),
+      ],
+    });
+    const { projects, publication_links, totals } = await getPortfolio({ pi_profile_id: 601 });
+    expect(totals).toMatchObject({ award_years: 2, projects: 1, total_award_amount: 300_000 });
+    expect(projects.map(({ project_key }) => project_key)).toEqual(['N01HC95160']);
+    expect(publication_links).toEqual({ total_links: 2, distinct_pmids: 2, complete: true });
+    expect(nih.requests.at(-1)?.body.criteria.core_project_nums).toEqual(['N01HC095160']);
   });
 });
 

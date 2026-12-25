@@ -11,6 +11,13 @@ import { McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { ACTIVITY_CODES } from '@/data/activity-codes.js';
 import { AGENCIES, AGENCY_BY_CODE } from '@/data/agencies.js';
 import { AWARD_TYPES } from '@/data/award-types.js';
+import {
+  COUNTRIES,
+  type Country,
+  UK_CONSTITUENT_NATIONS,
+  US_TERRITORY_REFUSALS,
+  type UsTerritoryRefusal,
+} from '@/data/countries.js';
 import { DEPARTMENTS } from '@/data/departments.js';
 import { FUNDING_MECHANISMS } from '@/data/funding-mechanisms.js';
 import { IC_BY_CODE, ICS, ICS_BY_ABBREVIATION } from '@/data/ics.js';
@@ -23,6 +30,8 @@ import {
 import { US_STATES } from '@/data/us-states.js';
 import type { codeResolutionSchema } from '@/mcp-server/tools/input-notes.js';
 import { anyOf } from '@/mcp-server/tools/markdown-text.js';
+import { normalizeOpportunityNumber } from '@/mcp-server/tools/opportunity-numbers.js';
+import { stripAccents } from '@/mcp-server/tools/organization-names.js';
 import {
   NO_FILTERS,
   type ProjectFilters,
@@ -53,8 +62,8 @@ interface Suggestion {
 /** What a value turns out to be before the source is asked. */
 type Reading =
   | { kind: 'ambiguous'; parent: string }
-  | { kind: 'listed' | 'unlisted'; note?: string; sentAs: string }
-  | { kind: 'unknown'; suggestions?: readonly Suggestion[]; why: string };
+  | { also?: readonly string[]; kind: 'listed' | 'unlisted'; note?: string; sentAs: string }
+  | { kind: 'unknown'; suggestions?: readonly Suggestion[]; topic?: string | null; why: string };
 
 interface CodeTable {
   entries: readonly Suggestion[];
@@ -157,6 +166,60 @@ function bracketedCode(text: string): string | undefined {
   return /^[A-Z0-9]+/.exec(text.slice(open + 1))?.[0];
 }
 
+/** Country lookup key: accents stripped, apostrophes and periods dropped, other punctuation as spaces. */
+function foldCountry(value: string): string {
+  return fold(
+    stripAccents(value)
+      .replace(/['’.]/g, '')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' '),
+  );
+}
+
+const COUNTRY_BY_KEY: ReadonlyMap<string, Country> = new Map(
+  COUNTRIES.flatMap((country) =>
+    [country.code, country.name, ...(country.aliases ?? [])].map(
+      (spelling) => [foldCountry(spelling), country] as const,
+    ),
+  ),
+);
+
+const UK_NATION_KEYS: ReadonlySet<string> = new Set(UK_CONSTITUENT_NATIONS.map(foldCountry));
+
+const US_TERRITORY_BY_KEY: ReadonlyMap<string, UsTerritoryRefusal> = new Map(
+  US_TERRITORY_REFUSALS.flatMap((territory) =>
+    territory.aliases.map((alias) => [foldCountry(alias), territory] as const),
+  ),
+);
+
+function readCountry(value: string): Reading {
+  const key = foldCountry(value);
+  if (UK_NATION_KEYS.has(key)) {
+    return {
+      kind: 'unknown',
+      why: 'is filed under UNITED KINGDOM in RePORTER, not separately',
+      suggestions: [{ code: 'UNITED KINGDOM', name: 'United Kingdom' }],
+    };
+  }
+  const territory = US_TERRITORY_BY_KEY.get(key);
+  if (territory) {
+    return {
+      kind: 'unknown',
+      why: `is a US territory filed under org_states ("${territory.stateCode}"), not org_countries`,
+      suggestions: [{ code: territory.stateCode, name: territory.name }],
+      topic: 'states',
+    };
+  }
+  const match = COUNTRY_BY_KEY.get(key);
+  if (match) {
+    return {
+      kind: 'listed',
+      sentAs: match.code,
+      ...(match.also && { also: match.also }),
+    };
+  }
+  return { kind: 'unlisted', sentAs: fold(stripAccents(value)) };
+}
+
 function readStudySection(value: string): Reading {
   const text = fold(value);
   const code = bracketedCode(text) ?? PANEL_CODE.exec(text)?.[1] ?? text;
@@ -211,6 +274,11 @@ const TABLES = {
       ]),
     ),
   },
+  org_countries: {
+    topic: 'countries',
+    entries: COUNTRIES.map(({ code, name }) => ({ code, name })),
+    read: readCountry,
+  },
   organization_types: {
     topic: 'organization_types',
     entries: [...new Set(ORGANIZATION_TYPES.map(({ name }) => name))].map((name) => ({
@@ -241,6 +309,8 @@ interface Rejection {
   filter: CodedFilter;
   /** Offered instead of what the table suggests. */
   suggestions?: readonly Suggestion[];
+  /** Overrides the filter's own topic when another topic holds the right values. */
+  topic?: string | null;
   value: string;
   why: string;
 }
@@ -258,11 +328,11 @@ function sharedStart(a: string, b: string): number {
  * its name stands in for it.
  */
 function suggest(value: string, entries: readonly Suggestion[]): Suggestion[] {
-  const wanted = fold(value);
+  const wanted = fold(stripAccents(value));
   return entries
     .map(({ code, name }) => {
-      const foldedName = fold(name ?? '');
-      const label = /^\d+$/.test(code) ? foldedName : fold(code);
+      const foldedName = fold(stripAccents(name ?? ''));
+      const label = /^\d+$/.test(code) ? foldedName : fold(stripAccents(code));
       return {
         entry: { code, name },
         isInName: foldedName.includes(wanted),
@@ -284,13 +354,13 @@ function describeSuggestion({ code, name }: Suggestion): string {
 }
 
 function unknownCode(rejections: readonly Rejection[]): McpError {
-  const rejected = rejections.map(({ filter, suggestions, value, why }) => {
+  const rejected = rejections.map(({ filter, suggestions, topic: overrideTopic, value, why }) => {
     const { entries, topic } = TABLES[filter];
     return {
       input: filter,
       value,
       why,
-      topic,
+      topic: overrideTopic !== undefined ? overrideTopic : topic,
       suggestions: suggestions ?? suggest(value, entries),
     };
   });
@@ -347,8 +417,9 @@ function ambiguousIdentifier(
 }
 
 /**
- * Settles what is sent for each grant number. One without its activity code is sent as the grant found under it,
- * or as it is when there is none: it matches nothing, and dropping it could leave a search with no filter.
+ * Settles what is sent for each grant or base contract number. A grant without its activity code is sent as the
+ * grant found under it, or as it is when there is none: it matches nothing, and dropping it could leave a search
+ * with no filter. A bare 5-digit `N` contract expands to both its 5-digit base and 6-digit zero-filled core.
  *
  * @throws {McpError} `ambiguous_identifier` naming every number that several grants share, or whatever the
  *   service throws when the lookup fails.
@@ -356,43 +427,77 @@ function ambiguousIdentifier(
 async function resolveGrantNumbers(
   given: ReturnType<typeof readGrantNumbers>,
   call: CallBudget,
-): Promise<CodeResolution[]> {
+): Promise<{ resolutions: CodeResolution[]; sentNums: string[] }> {
   const found = await findGrants(
     given.flatMap(({ grant }) => (grant.kind === 'short' ? grant.number : [])),
     call,
   );
   const read = given.map(({ grant, value }) => {
+    if (grant.kind === 'contract') {
+      return {
+        also: grant.zeroFilledCore ? [grant.zeroFilledCore] : [],
+        grants: [grant.base],
+        isShort: false,
+        namesOneAward: false,
+        note: grant.note,
+        number: grant.base,
+        value,
+      };
+    }
     const { note, projectNum, type } = grant;
-    /** A type digit means one award, even where the year that would say which is missing. */
-    const namesOneAward = projectNum !== null || type !== null;
-    return grant.kind === 'short'
-      ? {
-          grants: found.get(grant.number) ?? [],
-          isShort: true,
-          namesOneAward,
-          note,
-          number: grant.number,
-          value,
-        }
-      : { grants: [grant.core], isShort: false, namesOneAward, note, number: grant.core, value };
+    const isShort = grant.kind === 'short';
+    return {
+      also: [],
+      grants: isShort ? (found.get(grant.number) ?? []) : [grant.core],
+      isShort,
+      /** A type digit means one award, even where the year that would say which is missing. */
+      namesOneAward: projectNum !== null || type !== null,
+      note,
+      number: isShort ? grant.number : grant.core,
+      value,
+    };
   });
   const shared = read.filter(({ grants }) => grants.length > 1);
   if (shared.length > 0) throw ambiguousIdentifier(shared);
 
-  return read.map(({ grants: [core], isShort, namesOneAward, note, number, value }) => {
-    const notes = [
-      isShort && `RePORTER holds ${core ? 'one' : 'no'} grant under ${number}.`,
-      note,
-      core && namesOneAward && 'Covers every year of the grant.',
-    ].filter(Boolean);
-    return {
-      input: 'project_nums',
-      value,
-      sent_as: core ?? number,
-      status: isShort && core ? 'unlisted_confirmed' : 'normalized',
-      note: notes.join(' ') || null,
-    };
-  });
+  const explicitPrimary = new Set(read.map(({ grants: [core], number }) => core ?? number));
+  const sentNums = [
+    ...new Set(read.flatMap(({ also, grants: [core], number }) => [core ?? number, ...also])),
+  ];
+  const resolutions: CodeResolution[] = read.flatMap(
+    ({ also, grants: [core], isShort, namesOneAward, note, number, value }) => {
+      const sentAs = core ?? number;
+      const notes = [
+        isShort && `RePORTER holds ${core ? 'one' : 'no'} grant under ${number}.`,
+        note,
+        core && namesOneAward && 'Covers every year of the grant.',
+      ].filter(Boolean);
+      const primaryNote = notes.join(' ') || null;
+      const items: CodeResolution[] = [];
+      if (primaryNote !== null || sentAs !== value) {
+        items.push({
+          input: 'project_nums',
+          value,
+          sent_as: sentAs,
+          status: isShort && core ? 'unlisted_confirmed' : 'normalized',
+          note: primaryNote,
+        });
+      }
+      for (const companion of also) {
+        if (!explicitPrimary.has(companion)) {
+          items.push({
+            input: 'project_nums',
+            value,
+            sent_as: companion,
+            status: 'normalized',
+            note: `Added alongside ${sentAs} because RePORTER filed pre-FY2007 award-years under ${companion}.`,
+          });
+        }
+      }
+      return items;
+    },
+  );
+  return { resolutions, sentNums };
 }
 
 /** Asks the source for one award under a value alone, in any year. A value it answers with a 400 has none. */
@@ -472,27 +577,66 @@ export async function resolveCodes(
     }
   }
   if (refused.length > 0) throw unknownCode(refused);
-  const sentGrants = await resolveGrantNumbers(grants, call);
+  const { resolutions: sentGrants, sentNums } = await resolveGrantNumbers(grants, call);
 
   const resolved: ProjectFilters = { ...filters };
   for (const [filter, values] of Map.groupBy(coded, (entry) => entry.filter)) {
-    resolved[filter] = [...new Set(values.map(({ sentAs }) => sentAs))];
+    resolved[filter] = [...new Set(values.flatMap(({ also = [], sentAs }) => [sentAs, ...also]))];
   }
-  if (sentGrants.length > 0) {
-    resolved.project_nums = [...new Set(sentGrants.map(({ sent_as }) => sent_as))];
+  if (sentNums.length > 0) {
+    resolved.project_nums = sentNums;
+  }
+  const normalizedOpportunities = (filters.opportunity_numbers ?? []).map((value) => ({
+    value,
+    ...normalizeOpportunityNumber(value),
+  }));
+  if (normalizedOpportunities.length > 0) {
+    resolved.opportunity_numbers = [
+      ...new Set(normalizedOpportunities.flatMap(({ values }) => values)),
+    ];
   }
 
+  const explicitSent = new Set(coded.map(({ filter, sentAs }) => `${filter} ${sentAs}`));
   const codeResolution: CodeResolution[] = [
-    ...coded
-      .filter(({ kind, sentAs, value }) => kind === 'unlisted' || sentAs !== value)
-      .map(({ filter, kind, note, sentAs, value }) => ({
-        input: filter,
+    ...coded.flatMap(({ also = [], filter, kind, note, sentAs, value }) => {
+      const items: CodeResolution[] = [];
+      if (kind === 'unlisted' || sentAs !== value) {
+        items.push({
+          input: filter,
+          value,
+          sent_as: sentAs,
+          status: kind === 'unlisted' ? 'unlisted_confirmed' : 'normalized',
+          note: note ?? null,
+        });
+      }
+      for (const companion of also) {
+        if (!explicitSent.has(`${filter} ${companion}`)) {
+          items.push({
+            input: filter,
+            value,
+            sent_as: companion,
+            status: 'normalized',
+            note: `Added alongside ${sentAs} because RePORTER filed earlier awards under ${companion}.`,
+          });
+        }
+      }
+      return items;
+    }),
+    ...sentGrants,
+    ...normalizedOpportunities.flatMap(({ kind, value, values }): CodeResolution[] => {
+      if (kind === 'unchanged') return [];
+      const note =
+        kind === 'split'
+          ? 'Split space-separated opportunity numbers into separate values.'
+          : 'Joined spaces with hyphens so RePORTER matches one opportunity number instead of splitting at spaces.';
+      return values.map((sent_as) => ({
+        input: 'opportunity_numbers',
         value,
-        sent_as: sentAs,
-        status: kind === 'unlisted' ? ('unlisted_confirmed' as const) : ('normalized' as const),
-        note: note ?? null,
-      })),
-    ...sentGrants.filter(({ note, sent_as, value }) => note !== null || sent_as !== value),
+        sent_as,
+        status: 'normalized',
+        note,
+      }));
+    }),
   ];
   return { filters: resolved, codeResolution };
 }

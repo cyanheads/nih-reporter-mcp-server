@@ -6,8 +6,10 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { allOf, anyOf, inline, integer } from './markdown-text.js';
+import type { NamedOpportunity, SharedOpportunity } from './opportunity-numbers.js';
 import type { NamedOrganization, SharedName } from './organization-names.js';
-import { possessivesIn, type TextOperator } from './search-text.js';
+import type { OffFamilyProjectNums } from './project-filters.js';
+import { possessivesIn, type TextOperator, textSyntaxHints } from './search-text.js';
 
 export const appliedFiltersSchema = z
   .array(
@@ -64,7 +66,7 @@ export const unmatchedValuesSchema = z
   )
   .nullable()
   .describe(
-    'Organizations, countries, opportunity numbers, grant numbers, and investigator profile ids that no award in the set carries. Null when they were not checked, which takes every row of the set: a search whose first page holds all matches, or a finished analysis. With pi_profile_ids, an analysis also has to have read every row in one call, since rows kept on a canvas name no investigators.',
+    'Organizations, opportunity numbers, grant or contract numbers, and investigator profile ids that no award in the set carries. Null when they were not checked, which takes every row of the set: a search whose first page holds all matches, or a finished analysis. With pi_profile_ids, an analysis also has to have read every row in one call, since rows kept on a canvas name no investigators.',
   );
 
 /**
@@ -123,19 +125,26 @@ function quoteIfSplit(name: string): string {
   return name.includes(',') ? `"${name}"` : name;
 }
 
+/** Formats up to `max` items with `allOf`, appending `"N more"` when truncated. */
+function formatUpTo<T>(
+  items: readonly T[],
+  max: number,
+  format: (item: T, index: number) => string,
+): string {
+  const shown = items.slice(0, max).map(format);
+  const more = items.length - shown.length;
+  return allOf.format(more > 0 ? [...shown, `${integer.format(more)} more`] : shown);
+}
+
 function listOrganizations(
   organizations: readonly NamedOrganization[],
   isWholeSet: boolean,
 ): string {
-  const named = organizations
-    .slice(0, MAX_NAMED_ORGANIZATIONS)
-    .map(({ awardYears, name }, index) => {
-      if (!isWholeSet) return quoteIfSplit(name);
-      const count = index === 0 ? countOfAwardYears(awardYears) : integer.format(awardYears);
-      return `${quoteIfSplit(name)} (${count})`;
-    });
-  const more = organizations.length - named.length;
-  return allOf.format(more > 0 ? [...named, `${integer.format(more)} more`] : named);
+  return formatUpTo(organizations, MAX_NAMED_ORGANIZATIONS, ({ awardYears, name }, index) => {
+    if (!isWholeSet) return quoteIfSplit(name);
+    const count = index === 0 ? countOfAwardYears(awardYears) : integer.format(awardYears);
+    return `${quoteIfSplit(name)} (${count})`;
+  });
 }
 
 /**
@@ -179,6 +188,70 @@ function exactNotice(values: readonly string[], exact: readonly string[]): strin
   ];
 }
 
+/** The most opportunity numbers one value has named. The rest are counted. */
+const MAX_NAMED_OPPORTUNITIES = 10;
+
+function listOpportunities(
+  opportunities: readonly NamedOpportunity[],
+  isWholeSet: boolean,
+): string {
+  return formatUpTo(opportunities, MAX_NAMED_OPPORTUNITIES, ({ awardYears, number }, index) => {
+    if (!isWholeSet) return number;
+    const count = index === 0 ? countOfAwardYears(awardYears) : integer.format(awardYears);
+    return `${number} (${count})`;
+  });
+}
+
+/**
+ * Which opportunity numbers a value of `opportunity_numbers` matched when it matched more than one, or matched
+ * a single number only as a substring or `*` wildcard.
+ *
+ * @param isWholeSet - Whether the numbers cover every row. If not, counts would describe one page only.
+ * @param seeAll - Where all matched numbers can be read when the list is cut at ten.
+ */
+export function sharedOpportunitiesNotice(
+  shared: readonly SharedOpportunity[],
+  { isWholeSet, seeAll }: { isWholeSet: boolean; seeAll: string },
+): string[] {
+  if (shared.length === 0) return [];
+  const cut = shared.find(({ opportunities }) => opportunities.length > MAX_NAMED_OPPORTUNITIES);
+  return [
+    ...shared.flatMap((entry) => {
+      const { opportunities, values } = entry;
+      const quoted = allOf.format(values.map((value) => `"${value}"`));
+      const subject = isWholeSet ? quoted : `On this page alone, ${quoted}`;
+      const sentence =
+        opportunities.length === 1
+          ? `${subject} ${values.length === 1 ? 'matches' : 'match'} ${listOpportunities(opportunities, isWholeSet)}.`
+          : `${subject} ${values.length === 1 ? 'matches' : 'match the same'} ${integer.format(opportunities.length)} opportunity numbers: ${listOpportunities(opportunities, isWholeSet)}.`;
+      return [sentence, ...(entry === cut ? [seeAll] : [])];
+    }),
+    'RePORTER matches opportunity_numbers as substrings with * wildcards; send full opportunity numbers to narrow the set.',
+  ];
+}
+
+const MAX_OFF_FAMILY_EXAMPLES = 5;
+
+/**
+ * Notes when RePORTER's substring match on `project_nums` brought in award-years outside the requested contract
+ * families (such as `GS-10F-0050L/HHSP233201500115G` for `HHSP233201500115G`). Rows are kept intact so totals,
+ * paging offsets, and staged cohorts match RePORTER's counts.
+ */
+export function offFamilyProjectNumsNotice(
+  offFamily: OffFamilyProjectNums | null,
+  { isWholeSet }: { isWholeSet: boolean },
+): string[] {
+  if (!offFamily || offFamily.count === 0) return [];
+  const scope = isWholeSet ? 'this set' : 'this page';
+  const named =
+    offFamily.examples.length > 0
+      ? ` (${formatUpTo(offFamily.examples, MAX_OFF_FAMILY_EXAMPLES, (number) => `"${number}"`)})`
+      : '';
+  return [
+    `RePORTER matches project_nums as substrings, so ${scope} also includes ${countOfAwardYears(offFamily.count)} outside the requested contract family${named}.`,
+  ];
+}
+
 /**
  * How to find a name in both its forms, when `text` holds only the possessive: the source takes `Parkinson's` and
  * `Parkinson` for different words. No text when it holds neither, or the plain name too.
@@ -201,6 +274,27 @@ export function possessiveNotice({
       : `To cover both forms, write ${allOf.format(terms.map(({ plain, typed }) => `(${typed} OR ${plain})`))} in text, with text_operator "advanced".`;
   return [
     `RePORTER takes a word with 's and the same word without it for two different ones, and text has only the first. ${advice}`,
+  ];
+}
+
+/**
+ * Warns when `text` contains a leading `-`/`!` or a `*`/`?` wildcard, which RePORTER ignores or reads literally.
+ * Combines cleanly when both appear in one `text`.
+ */
+export function textSyntaxNotice({ text }: { text?: string | undefined }): string[] {
+  if (!text) return [];
+  const { hasExclusionSign, hasWildcard } = textSyntaxHints(text);
+  return [
+    ...(hasExclusionSign
+      ? [
+          'RePORTER ignores a leading - or ! in text, so words after them are searched rather than excluded. To exclude a word or phrase, use NOT with text_operator "advanced" (such as cancer AND NOT breast).',
+        ]
+      : []),
+    ...(hasWildcard
+      ? [
+          'RePORTER has no * or ? wildcards in text, and singular and plural are different words. To cover word forms, join them with OR (such as (immunotherapy OR immunotherapies) with text_operator "advanced", or list them with text_operator "or").',
+        ]
+      : []),
   ];
 }
 

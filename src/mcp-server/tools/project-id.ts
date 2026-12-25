@@ -29,6 +29,19 @@ interface GrantParts {
   type: string | null;
 }
 
+export interface ContractId {
+  /** Base contract number used to query RePORTER and group award-years (e.g. `272201400008C`, `HHSP233201500059I`, `75N93019C00051`, `N01HC95160`). */
+  base: string;
+  kind: 'contract';
+  /** What was corrected or stripped to read the number, as sentences for the caller. Left out when nothing was. */
+  note?: string;
+  /**
+   * Six-digit zero-filled core number for a bare 5-digit `N` contract base (`N01HC95160` → `N01HC095160`).
+   * RePORTER filed pre-FY2007 award-years and PubMed article links under this form.
+   */
+  zeroFilledCore?: string;
+}
+
 export type ProjectId =
   | { applId: number; kind: 'appl_id' }
   | (GrantParts & {
@@ -42,10 +55,14 @@ export type ProjectId =
       /** Institute code and serial number, such as `CA240638`. */
       number: string;
     })
+  | ContractId
   | { kind: 'other'; projectNum: string };
 
 /** A grant, whether or not its number says which one. */
 export type GrantId = Extract<ProjectId, GrantParts>;
+
+/** A grant or base contract accepted by the `project_nums` filter. */
+export type FilterProjectId = ContractId | GrantId;
 
 /** Who pays for a grant, by any abbreviation of three letters or more. Two letters could be an institute code. */
 const FUNDER = [
@@ -62,7 +79,7 @@ const FUNDER = [
   ),
 ].join('|');
 
-const WORD = `(?:${FUNDER}|GRANTS?|AWARDS?|NUMBERS?|NOS?)`;
+const WORD = `(?:${FUNDER}|GRANTS?|AWARDS?|CONTRACTS?|NUMBERS?|NOS?)`;
 
 /** What papers put in front of a number. No list of funders comes near this many, and the limit keeps it quick. */
 const BEFORE = String.raw`(?:${WORD}|[#:()[\].,;/-]){0,12}`;
@@ -135,6 +152,27 @@ const GRANT_OPENING = new RegExp(
 /** A contract that opens like a grant number, as in `N01HC95160-27-0-1`. Its serial number is on file as typed. */
 const NUMBERED_CONTRACT = /^(N\d{2})[-/]?([A-Z]{2})[-/]?(\d{4,6}(?:-\d+){3})$/;
 
+/**
+ * Base contract number Shape 1: 12 digits and a trailing letter, with optional `HHSN` or `HHSP` prefix and
+ * optional hyphens between standard segments (`HHSN-272-2014-00008C`, `272201400008C`, `HHSP233201500059I`).
+ */
+const SHAPE1_CONTRACT = new RegExp(
+  String.raw`^${BEFORE}(?:(?<prefix>HHS[NP])-?)?(?<d1>\d{3})-?(?<d2>\d{4})-?(?<d3>\d{5})-?(?<letter>[A-Z])${AFTER}$`,
+);
+
+/** Base contract number Shape 2: `75N` + 5 digits + letter + 5 digits (`75N93019C00051`, `75N93020D00005`). */
+const SHAPE2_CONTRACT = new RegExp(
+  String.raw`^${BEFORE}(?<p1>75N)-?(?<p2>\d{3})-?(?<p3>\d{2})-?(?<letter>[A-Z])-?(?<p4>\d{5})${AFTER}$`,
+);
+
+/** Extracts the normalized base contract number from a compacted RePORTER `project_num`, or fails on non-family numbers. */
+const BASE_SHAPE1 = /^(?:HHSN)?((?:HHSP)?\d{12}[A-Z])(?:$|[-/])/;
+const BASE_SHAPE2 = /^(75N\d{5}[A-Z]\d{5})(?:$|[-/])/;
+const BASE_SHAPE3 = /^(N\d{2}[A-Z]{2}\d{5})(?:$|[-/])/;
+
+/** Matches a bare 5-digit `N` contract base (`N01HC95160`). */
+const FIVE_DIGIT_N_BASE = /^N\d{2}[A-Z]{2}\d{5}$/;
+
 /** A project's page on the RePORTER site, opened on its own or from a search. It ends in the application id. */
 const PROJECT_PAGE = new RegExp(
   String.raw`^${BEFORE}(?:HTTPS?://)?REPORTER\.NIH\.GOV/(?:SEARCH/[^/]+/)?PROJECT-DETAILS/(\d+)(?:[/?#].*|[)\].,;]*)$`,
@@ -197,7 +235,7 @@ function partsBeforeWords(text: string, value: string): Record<string, string | 
  * @param text - In capitals, with single spaces.
  * @param value - The same without its spaces.
  */
-function readGrant(text: string, value: string): GrantId | null {
+function readGrant(text: string, value: string): ContractId | GrantId | null {
   const groups = GRANT.exec(value)?.groups ?? partsBeforeWords(text, value);
   if (!groups) return null;
   const { activity, former, icCode = '', suffix = '', type, typedSerial = '', year = '' } = groups;
@@ -220,6 +258,23 @@ function readGrant(text: string, value: string): GrantId | null {
   if (digits !== typedSerial) {
     notes.push(`The serial number ${typedSerial} was read as ${digits}.`);
   }
+  // Bare 5-digit N contracts (`N01HC95160`) were split by NIH at FY2007 into 5-digit contract rows and
+  // pre-FY2007 6-digit zero-filled rows (`N01HC095160`), so they parse as a contract base carrying both forms.
+  if (
+    !isShort &&
+    code &&
+    CONTRACT_CODE.test(code) &&
+    type === undefined &&
+    !year &&
+    digits.length === 5
+  ) {
+    return {
+      kind: 'contract',
+      base: `${code}${icCode}${digits}`,
+      zeroFilledCore: `${code}${icCode}0${digits}`,
+      ...(notes.length > 0 && { note: notes.join(' ') }),
+    };
+  }
   const serial = digits.padStart(6, '0');
   if (serial !== digits) {
     notes.push(
@@ -240,12 +295,59 @@ function readGrant(text: string, value: string): GrantId | null {
   return isShort ? { kind: 'short', number, ...parts } : { kind: 'grant', core: number, ...parts };
 }
 
+/** Reads Shape 1 (`(HHSN|HHSP)?\d{12}[A-Z]`) and Shape 2 (`75N\d{5}[A-Z]\d{5}`) base contract numbers. */
+function readContract(value: string): ContractId | null {
+  const shape1 = SHAPE1_CONTRACT.exec(value)?.groups;
+  if (shape1) {
+    const { d1 = '', d2 = '', d3 = '', letter = '', prefix } = shape1;
+    const digitsAndLetter = `${d1}${d2}${d3}${letter}`;
+    if (prefix === 'HHSN') {
+      return {
+        kind: 'contract',
+        base: digitsAndLetter,
+        note: `The HHSN prefix was dropped so ${digitsAndLetter} matches both prefixed and unprefixed RePORTER rows.`,
+      };
+    }
+    return {
+      kind: 'contract',
+      base: `${prefix ?? ''}${digitsAndLetter}`,
+    };
+  }
+  const shape2 = SHAPE2_CONTRACT.exec(value)?.groups;
+  if (shape2) {
+    const { letter = '', p1 = '', p2 = '', p3 = '', p4 = '' } = shape2;
+    return { kind: 'contract', base: `${p1}${p2}${p3}${letter}${p4}` };
+  }
+  return null;
+}
+
+/**
+ * Extracts the normalized base contract number from a RePORTER `project_num`, or null when it is not a
+ * recognized contract family (or only contains one after `/`, as in `GS-10F-0050L/HHSP233201500115G`).
+ * Strips a leading `HHSN` on Shape 1 so prefixed and unprefixed rows of the same contract share one base.
+ */
+export function contractBaseOf(projectNum: string | null | undefined): string | null {
+  if (!projectNum) return null;
+  const compacted = projectNum.replace(/\s+/g, '').toUpperCase();
+  return (
+    BASE_SHAPE1.exec(compacted)?.[1] ??
+    BASE_SHAPE2.exec(compacted)?.[1] ??
+    BASE_SHAPE3.exec(compacted)?.[1] ??
+    null
+  );
+}
+
+/** Returns the 6-digit zero-filled core (`N01HC095160`) for a 5-digit `N` contract base (`N01HC95160`), or null. */
+export function zeroFilledContractCore(base: string): string | null {
+  return FIVE_DIGIT_N_BASE.test(base) ? `${base.slice(0, 5)}0${base.slice(5)}` : null;
+}
+
 /**
  * Reads one award identifier, ignoring case, spaces, and how its hyphens are set. The words papers put around a
- * number are dropped when the rest is a grant number, and so are any that follow its year.
+ * number are dropped when the rest is a grant or base contract number, and so are any that follow a grant's year.
  *
  * @returns Null when the input fits no form. A grant number with too many digits, or fewer than four, is one of
- *   those: the source matches prefixes, so it would find other grants. So is one with a second number behind it,
+ *   those: the source matches substrings, so it would find other grants. So is one with a second number behind it,
  *   which would be lost.
  */
 export function parseProjectId(input: string): ProjectId | null {
@@ -258,8 +360,11 @@ export function parseProjectId(input: string): ProjectId | null {
     return applId > 0 && digits.length <= MAX_APPL_ID_DIGITS ? { kind: 'appl_id', applId } : null;
   }
 
-  const grant = readGrant(text, value);
-  if (grant) return grant;
+  const grantOrNContract = readGrant(text, value);
+  if (grantOrNContract) return grantOrNContract;
+
+  const contract = readContract(value);
+  if (contract) return contract;
 
   const [, code, icCode, rest] = NUMBERED_CONTRACT.exec(value) ?? [];
   if (code) return { kind: 'other', projectNum: `${code}${icCode}${rest}` };

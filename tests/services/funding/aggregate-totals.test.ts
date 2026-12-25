@@ -4,6 +4,7 @@
  * @module tests/services/funding/aggregate-totals.test
  */
 
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
 import {
   aggregateAwards,
@@ -13,6 +14,10 @@ import {
 import type { AwardRow } from '@/services/funding/award-row.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { award } from '../../helpers/award-rows.js';
+import { openCall } from '../../helpers/calls.js';
+import { fundingStore, useCanvas } from '../../helpers/canvas.js';
+import { rowsOf } from '../../helpers/funding-tools.js';
+import { stageSmallCanvas } from '../../helpers/staged-canvas.js';
 
 const totalsOf = (rows: readonly AwardRow[]): FundingTotals => aggregateAwards(rows, []).totals;
 
@@ -169,6 +174,7 @@ describe('totals', () => {
     expect(totalsOf([])).toEqual({
       active_award_amount: null,
       active_award_years: 0,
+      award_amount_spread: null,
       award_years: 0,
       award_years_without_amount: 0,
       first_fiscal_year: null,
@@ -213,6 +219,7 @@ describe('totals', () => {
     expect(totalsOf(rows)).toEqual({
       active_award_amount: 480_000,
       active_award_years: 2,
+      award_amount_spread: { min: 80_000, p25: 190_000, p75: 350_000, max: 400_000 },
       award_years: 4,
       award_years_without_amount: 1,
       first_fiscal_year: 2021,
@@ -505,6 +512,7 @@ describe('multi-year awards', () => {
     expect(marked).toEqual({
       active_award_amount: 3_500_000,
       active_award_years: 4,
+      award_amount_spread: { min: 400_000, p25: 500_000, p75: 1_550_000, max: 2_500_000 },
       award_years: 4,
       award_years_without_amount: 1,
       first_fiscal_year: 2024,
@@ -597,10 +605,112 @@ describe('distinct projects', () => {
     expect(totalsOf(rows).projects).toBe(2);
   });
 
+  it('counts modifications and HHSN/unprefixed rows of one base contract as one project', () => {
+    const rows = [
+      award({ appl_id: 1, core_project_num: 'HSN26320120', project_num: 'HHSN263201200031I-01' }),
+      award({
+        appl_id: 2,
+        core_project_num: '26320120003',
+        project_num: '263201200031I-0-27100001-1',
+      }),
+    ];
+    expect(totalsOf(rows)).toMatchObject({ award_years: 2, projects: 1 });
+  });
+
   it('counts each row with neither number as a project of its own', () => {
     const rows = [1, 2, 3].map((appl_id) =>
       award({ appl_id, core_project_num: null, project_num: null }),
     );
     expect(totalsOf(rows).projects).toBe(3);
+  });
+});
+
+describe('award_amount_spread', () => {
+  useCanvas();
+
+  it.each([
+    { what: 'null when empty', amounts: [] as (number | null)[], spread: null },
+    { what: 'null when every amount is missing', amounts: [null, null], spread: null },
+    {
+      what: 'all four equal for one published amount',
+      amounts: [250_000, null],
+      spread: { min: 250_000, p25: 250_000, p75: 250_000, max: 250_000 },
+    },
+    {
+      what: 'R type 7 quartiles for two amounts',
+      amounts: [100, 300],
+      spread: { min: 100, p25: 150, p75: 250, max: 300 },
+    },
+    {
+      what: 'R type 7 quartiles for four amounts with a $1 placeholder',
+      amounts: [1, 100_000, 400_000, 1_000_000],
+      spread: { min: 1, p25: 75_000.25, p75: 550_000, max: 1_000_000 },
+    },
+    {
+      what: 'R type 7 quartiles for five amounts',
+      amounts: [500_000, 10_000, 300_000, 5_000, 1_000_000],
+      spread: { min: 5_000, p25: 10_000, p75: 500_000, max: 1_000_000 },
+    },
+  ])('is $what', ({ amounts, spread }) => {
+    expect(totalsOf(withAmounts(...amounts)).award_amount_spread).toEqual(spread);
+  });
+
+  it('matches DuckDB quantile_cont on staged award_years', async () => {
+    const canvasId = await stageSmallCanvas();
+    const [sqlRow] = (await rowsOf(
+      canvasId,
+      'SELECT MIN(award_amount) AS min, quantile_cont(award_amount, 0.25) AS p25, quantile_cont(award_amount, 0.5) AS median, quantile_cont(award_amount, 0.75) AS p75, MAX(award_amount) AS max FROM award_years WHERE award_amount IS NOT NULL',
+    )) as [{ max: number; median: number; min: number; p25: number; p75: number }];
+
+    // Counted amounts in stageSmallCanvas(): 100, 200, 400, 800, 1000 (subproject 600 covered by 1000; 1003 is null).
+    const rows = [100, 200, null, 400, 800, 1000].map((amount, index) =>
+      award({ appl_id: 1001 + index, award_amount: amount }),
+    );
+    const { totals } = aggregateAwards(rows, []);
+    expect(totals.median_award_amount).toBe(sqlRow.median);
+    expect(totals.award_amount_spread).toEqual({
+      min: sqlRow.min,
+      p25: sqlRow.p25,
+      p75: sqlRow.p75,
+      max: sqlRow.max,
+    });
+
+    // Multi-size parity across odd/even counts, duplicates, and $1 placeholders.
+    const samples: (number | null)[][] = [
+      [42],
+      [1, 23_194],
+      [1, 23_194, 2_383_221],
+      [1, 1, 23_194, 24_062, 500_000, 2_299_426, 2_383_221],
+      [1, 100, 200, 200, 350, 400, 750, 999, 1_500_000, 3_000_000],
+    ];
+    for (let i = 0; i < samples.length; i++) {
+      const sample = samples[i]!;
+      const ctx = createMockContext();
+      const canvas = await fundingStore().create(ctx);
+      const sampleRows = withAmounts(...sample);
+      await fundingStore().merge(
+        canvas,
+        {
+          cohort_id: String(i).repeat(12),
+          filters: [],
+          matched_rows: sampleRows.length,
+          resumedFrom: null,
+        },
+        sampleRows,
+        openCall(),
+      );
+      const [duck] = (await rowsOf(
+        canvas.canvasId,
+        'SELECT MIN(award_amount) AS min, quantile_cont(award_amount, 0.25) AS p25, quantile_cont(award_amount, 0.5) AS median, quantile_cont(award_amount, 0.75) AS p75, MAX(award_amount) AS max FROM award_years WHERE award_amount IS NOT NULL',
+      )) as [{ max: number; median: number; min: number; p25: number; p75: number }];
+      const actual = aggregateAwards(sampleRows, []).totals;
+      expect(actual.median_award_amount).toBe(duck.median);
+      expect(actual.award_amount_spread).toEqual({
+        min: duck.min,
+        p25: duck.p25,
+        p75: duck.p75,
+        max: duck.max,
+      });
+    }
   });
 });

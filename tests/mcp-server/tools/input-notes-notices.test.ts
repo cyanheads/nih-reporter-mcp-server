@@ -12,6 +12,8 @@ import {
   possessiveNotice,
   renderNotice,
   sharedNamesNotice,
+  sharedOpportunitiesNotice,
+  textSyntaxNotice,
   unmatchedNotice,
 } from '@/mcp-server/tools/input-notes.js';
 
@@ -261,6 +263,79 @@ describe('possessiveNotice', () => {
     const [notice = ''] = possessiveNotice({ text: "Crohn's", text_operator: 'and' });
     expect(renderNotice(notice).replaceAll('\\', '')).toBe(`> ${notice}`);
   });
+});
+
+describe('sharedOpportunitiesNotice', () => {
+  const CLOSING =
+    'RePORTER matches opportunity_numbers as substrings with * wildcards; send full opportunity numbers to narrow the set.';
+  const WHOLE = { isWholeSet: true, seeAll: 'SEE ALL.' };
+  const PAGE = { isWholeSet: false, seeAll: 'SEE ALL.' };
+  const opps = (...numbers: string[]) =>
+    numbers.map((number, index) => ({ number, awardYears: 500 - index }));
+
+  it('has nothing to say when empty', () => {
+    expect(sharedOpportunitiesNotice([], WHOLE)).toEqual([]);
+  });
+
+  it('names a single substring or wildcard match on the whole set or page', () => {
+    const single = [{ values: ['AR-21-035'], opportunities: opps('PAR-21-035') }];
+    expect(sharedOpportunitiesNotice(single, WHOLE)).toEqual([
+      '"AR-21-035" matches PAR-21-035 (500 award-years).',
+      CLOSING,
+    ]);
+    expect(sharedOpportunitiesNotice(single, PAGE)).toEqual([
+      'On this page alone, "AR-21-035" matches PAR-21-035.',
+      CLOSING,
+    ]);
+  });
+
+  it('names multiple matches, caps at ten with remainder and seeAll, and leaves ten without remainder', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `PA-20-18${i}`);
+    expect(
+      sharedOpportunitiesNotice([{ values: ['PA-20-18'], opportunities: opps(...ten) }], PAGE),
+    ).toEqual([
+      'On this page alone, "PA-20-18" matches 10 opportunity numbers: PA-20-180, PA-20-181, PA-20-182, PA-20-183, PA-20-184, PA-20-185, PA-20-186, PA-20-187, PA-20-188, and PA-20-189.',
+      CLOSING,
+    ]);
+
+    const twelve = [...ten, 'PA-20-190', 'PA-20-191'];
+    const sentences = sharedOpportunitiesNotice(
+      [{ values: ['PA-20-1'], opportunities: opps(...twelve) }],
+      WHOLE,
+    );
+    expect(sentences).toHaveLength(3);
+    expect(sentences[0]).toMatch(
+      /^"PA-20-1" matches 12 opportunity numbers: PA-20-180 \(500 award-years\), .* and 2 more\.$/,
+    );
+    expect(sentences[1]).toBe('SEE ALL.');
+    expect(sentences[2]).toBe(CLOSING);
+    expect(renderNotice(sentences.join(' ')).replaceAll('\\', '')).toBe(`> ${sentences.join(' ')}`);
+  });
+});
+
+describe('textSyntaxNotice', () => {
+  it('warns on exclusion signs, wildcards, and combines both cleanly', () => {
+    const excl = textSyntaxNotice({ text: 'cancer -breast' });
+    expect(excl).toHaveLength(1);
+    expect(excl[0]).toContain('NOT');
+    expect(excl[0]).toContain('text_operator "advanced"');
+
+    const wild = textSyntaxNotice({ text: 'immunotherap*' });
+    expect(wild).toHaveLength(1);
+    expect(wild[0]).toMatch(/wildcard/i);
+    expect(wild[0]).toContain('OR');
+
+    const both = textSyntaxNotice({ text: 'immunotherap* -breast' });
+    expect(both).toEqual([excl[0], wild[0]]);
+    expect(renderNotice(both.join(' ')).replaceAll('\\', '')).toBe(`> ${both.join(' ')}`);
+  });
+
+  it.each([undefined, '', 'What drives metastasis?', 'HLA-A*02:01', '(-)-epigallocatechin'])(
+    'returns empty for %j',
+    (text) => {
+      expect(textSyntaxNotice({ text })).toEqual([]);
+    },
+  );
 });
 
 describe('emptyYearsNotice', () => {

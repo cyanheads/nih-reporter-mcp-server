@@ -64,8 +64,9 @@ export interface ProjectCriteria {
   pi_profile_ids?: number[];
   project_end_date?: DateRangeCriterion;
   /**
-   * Matches prefixes, from the start of the number or from its institute code: `CA240638` finds a grant under any
-   * activity code, and a number cut short also finds longer ones.
+   * Matches substrings of the project number (or core project number): `CA240638` finds a grant under any
+   * activity code, `263201200031I` finds both `HHSN263201200031I-01` and `263201200031I-0-27100001-1`, and a
+   * short value can also match unrelated numbers that contain it.
    */
   project_nums?: string[];
   project_start_date?: DateRangeCriterion;

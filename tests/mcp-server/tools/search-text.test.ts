@@ -7,7 +7,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { possessivesIn } from '@/mcp-server/tools/search-text.js';
+import { possessivesIn, textSyntaxHints } from '@/mcp-server/tools/search-text.js';
 import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
 import { useFakeNih } from '../../helpers/fake-nih.js';
 import { type FilterInput, searchWith } from '../../helpers/filters.js';
@@ -488,6 +488,130 @@ describe('any text', () => {
         },
       ),
       { numRuns: 150 },
+    );
+  });
+});
+
+describe('textSyntaxHints', () => {
+  it.each([
+    'cancer -breast',
+    'cancer !breast',
+    '-breast cancer',
+    '!breast cancer',
+    '(-breast)',
+    '(!breast)',
+    'cancer -"breast cancer"',
+    'cancer !"breast cancer"',
+    '-"breast cancer"',
+    '(-"breast cancer")',
+    'cancer -19',
+    'cancer AND -breast',
+    'cancer -(breast)',
+    'cancer !(breast)',
+    '-(breast OR prostate)',
+    'cancer -("breast cancer")',
+  ])('detects exclusion sign in %j', (text) => {
+    expect(textSyntaxHints(text)).toEqual({ hasExclusionSign: true, hasWildcard: false });
+  });
+
+  it.each([
+    'immunotherap*',
+    'neuro*',
+    '*kinase',
+    'gene*',
+    'tum?r',
+    '(neuro*)',
+    '"immunotherap* trial"',
+    '"*kinase inhibitor"',
+    '"tum?r biology"',
+  ])('detects wildcard in %j', (text) => {
+    expect(textSyntaxHints(text)).toEqual({ hasExclusionSign: false, hasWildcard: true });
+  });
+
+  it.each(['immunotherap* -breast', 'cancer !breast tum?r', '-"immunotherap* trial"'])(
+    'detects both exclusion sign and wildcard in %j',
+    (text) => {
+      expect(textSyntaxHints(text)).toEqual({ hasExclusionSign: true, hasWildcard: true });
+    },
+  );
+
+  it.each([
+    'What drives metastasis?',
+    'p53?',
+    'HLA-A*02:01',
+    'CYP2D6*4',
+    'APOE*E4',
+    '(-)-epigallocatechin',
+    '(+)-catechin',
+    'cancer -()',
+    'cancer -(-)',
+    'cancer - (breast)',
+    'cancer - breast',
+    '"cancer -breast"',
+    '"cancer !breast"',
+    'cancer * breast',
+    'cancer -""',
+    'cancer -"   " "breast"',
+    'CD4+',
+    'Ca2+',
+    'COVID-19',
+    'beta-1',
+    'alpha-1',
+    'T-cell',
+    '(1-4)',
+    "3'-UTR",
+  ])('triggers neither flag for %j', (text) => {
+    expect(textSyntaxHints(text)).toEqual({ hasExclusionSign: false, hasWildcard: false });
+  });
+
+  describe('linear-time scaling (5k -> 320k)', () => {
+    const SMALL = 5_000;
+    const LARGE = 320_000;
+    const SCALE = LARGE / SMALL;
+
+    function cpuMicros(run: () => void): number {
+      const before = process.threadCpuUsage();
+      run();
+      const { system, user } = process.threadCpuUsage(before);
+      return system + user;
+    }
+
+    const SHAPES = {
+      'standalone dashes': (n: number) => '- '.repeat(Math.floor(n / 2)),
+      'stereochemical (-)- runs': (n: number) => `${'(-)-'.repeat(Math.floor(n / 4))}a`,
+      'empty quoted exclusion': (n: number) => `-"${' '.repeat(n)}"`,
+      'internal allele stars': (n: number) => 'a*b '.repeat(Math.floor(n / 4)),
+      'trailing question marks': (n: number) => 'a? '.repeat(Math.floor(n / 3)),
+      'section line breaks': (n: number) => `${'§1 x'.repeat(Math.floor(n / 4))}\ny`,
+      'crlf spaces': (n: number) => '  \r\n'.repeat(Math.floor(n / 4)),
+    } as const;
+
+    it.each(Object.keys(SHAPES) as (keyof typeof SHAPES)[])(
+      'scales linearly for %s',
+      (shape) => {
+        const small = SHAPES[shape](SMALL);
+        const large = SHAPES[shape](LARGE);
+
+        textSyntaxHints(small);
+
+        let smallUs = 0;
+        let largeUs = 0;
+        let rounds = 0;
+        while (rounds < 4 || smallUs < 5_000) {
+          smallUs += cpuMicros(() => {
+            for (let i = 0; i < SCALE; i++) textSyntaxHints(small);
+          });
+          largeUs += cpuMicros(() => {
+            textSyntaxHints(large);
+          });
+          rounds += 1;
+          if (rounds >= 32) break;
+        }
+
+        const perCallRatio = (largeUs / Math.max(smallUs, 1)) * SCALE;
+        expect(perCallRatio).toBeLessThan(256);
+      },
+      0,
     );
   });
 });

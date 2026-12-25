@@ -292,6 +292,65 @@ describe('an organization name that finds several organizations', () => {
   });
 });
 
+describe('an opportunity number that matches several or only as a partial/wildcard', () => {
+  const under = (...numbers: string[]) =>
+    numbers.map((opportunity_number, index) =>
+      projectRow({ appl_id: 10_000_001 + index, opportunity_number }),
+    );
+
+  it('emits a bounded notice with counts when a prefix matches several numbers on the whole set', async () => {
+    nih.projects(under('PA-20-185', 'PA-20-185', 'PA-20-186'));
+    const { notice, text, unmatched_values } = await search({ opportunity_numbers: ['PA-20-18'] });
+    expect(unmatched_values).toEqual([]);
+    expect(notice).toContain(
+      '"PA-20-18" matches 2 opportunity numbers: PA-20-185 (2 award-years) and PA-20-186 (1).',
+    );
+    expect(notice).toMatch(/substring/i);
+    expect(text).toContain('PA-20-185');
+    expect(text).toContain('PA-20-186');
+  });
+
+  it('caps listed opportunity numbers at 10 with remainder and pointer to rows', async () => {
+    const numbers = Array.from(
+      { length: 12 },
+      (_, i) => `RFA-LM-21-${String(i + 1).padStart(3, '0')}`,
+    );
+    nih.projects(under(...numbers));
+    const whole = await search({ opportunity_numbers: ['RFA-*-21-0*'], limit: 12 });
+    expect(whole.notice).toContain('"RFA-*-21-0*" matches 12 opportunity numbers:');
+    expect(whole.notice).toContain('and 2 more.');
+    expect(whole.notice).toContain('opportunity_number on the rows names them all.');
+
+    const paged = await search({ opportunity_numbers: ['RFA-*-21-0*'], limit: 11 });
+    expect(paged.notice).toMatch(
+      /^On this page alone, "RFA-\*-21-0\*" matches 11 opportunity numbers:/,
+    );
+    expect(paged.notice).toContain('and 1 more.');
+  });
+
+  it('emits a notice when a substring or wildcard matches a single opportunity number', async () => {
+    nih.projects(under('PAR-21-035', 'PAR-21-035'));
+    const sub = await search({ opportunity_numbers: ['AR-21-035'] });
+    expect(sub.unmatched_values).toEqual([]);
+    expect(sub.notice).toContain('"AR-21-035" matches PAR-21-035 (2 award-years).');
+    expect(sub.text).toContain('PAR-21-035');
+
+    const wild = await search({ opportunity_numbers: ['PAR-21-*'] });
+    expect(wild.unmatched_values).toEqual([]);
+    expect(wild.notice).toContain('"PAR-21-*" matches PAR-21-035 (2 award-years).');
+  });
+
+  it.each(['PAR-21-035', 'par-21-035'])(
+    'emits no notice for an exact single match: %j',
+    async (value) => {
+      nih.projects(under('PAR-21-035'));
+      const answer = await search({ opportunity_numbers: [value] });
+      expect(answer.unmatched_values).toEqual([]);
+      expect(answer.notice).toBeUndefined();
+    },
+  );
+});
+
 describe('notices', () => {
   const CATEGORIES =
     "NIH puts spending categories on a center's subprojects, which are left out here. Set include_subprojects to see them.";
@@ -404,5 +463,79 @@ describe('subprojects', () => {
       false,
     ]);
     expect(projects.map(({ subproject_id }) => subproject_id)).toEqual(['5001', null]);
+  });
+});
+
+describe('fields_not_requested and row rendering', () => {
+  it('lists all three optional fields once above the rows and omits them from each row by default', async () => {
+    nih.projects(projectRows(2));
+    const page = await search(YEAR);
+    expect(page.fields_not_requested).toEqual([
+      'abstract',
+      'spending_categories',
+      'program_officers',
+    ]);
+    expect(page.text).toContain(
+      '**Fields not requested:** abstract, spending_categories, program_officers',
+    );
+    expect(page.text).toContain('**Budget period active:**');
+    expect(page.text).not.toContain('**Active:**');
+    expect(page.text).not.toContain('not requested or not reported');
+    expect(page.text).not.toContain('**Spending categories:**');
+    expect(page.text).not.toContain('**Program officers:**');
+    expect(page.text).not.toContain('**Abstract:**');
+  });
+
+  it('lists only unrequested fields and renders null requested ones as not reported', async () => {
+    nih.projects([
+      projectRow({ appl_id: 10_000_001, abstract_text: 'A short abstract.' }),
+      projectRow({ appl_id: 10_000_002, abstract_text: null }),
+    ]);
+    const page = await search({ ...YEAR, include: ['abstract'] });
+    expect(page.fields_not_requested).toEqual(['spending_categories', 'program_officers']);
+    expect(page.text).toContain('**Fields not requested:** spending_categories, program_officers');
+    expect(page.text).toContain('> A short abstract.');
+    expect(page.text).toContain('**Abstract:** not reported');
+    expect(page.text).not.toContain('**Spending categories:**');
+    expect(page.text).not.toContain('**Program officers:**');
+    expect(page.text).not.toContain('not requested or not reported');
+  });
+
+  it('returns an empty list and prints none when all three optional fields are requested', async () => {
+    nih.projects([
+      projectRow({
+        abstract_text: null,
+        program_officers: null,
+        spending_categories: null,
+      }),
+    ]);
+    const page = await search({
+      ...YEAR,
+      include: ['abstract', 'spending_categories', 'program_officers'],
+    });
+    expect(page.fields_not_requested).toEqual([]);
+    expect(page.text).toContain('**Fields not requested:** none');
+    expect(page.text).toContain('**Spending categories:** not reported');
+    expect(page.text).toContain('**Program officers:** not reported');
+    expect(page.text).toContain('**Abstract:** not reported');
+    expect(page.text).not.toContain('not requested or not reported');
+  });
+
+  it.each([
+    { name: 'empty result', rows: [], offset: 0 },
+    { name: 'offset past end', rows: projectRows(2), offset: 10 },
+  ])('still populates and prints fields_not_requested on $name', async ({ offset, rows }) => {
+    nih.projects(rows);
+    const page = await search({ ...YEAR, offset });
+    expect(page.projects).toEqual([]);
+    expect(page.fields_not_requested).toEqual([
+      'abstract',
+      'spending_categories',
+      'program_officers',
+    ]);
+    expect(page.text).toContain(
+      '**Fields not requested:** abstract, spending_categories, program_officers',
+    );
+    expect(page.text).toContain('No award-years on this page.');
   });
 });

@@ -135,9 +135,12 @@ describe('a grant', () => {
         }),
       ],
     });
-    const { funding_history, project, totals, truncated } = await getProject('R01CA900200', {
-      include_publications: false,
-    });
+    const { funding_history, history_total, project, text, totals, truncated } = await getProject(
+      'R01CA900200',
+      { include_publications: false },
+    );
+    expect(history_total).toBe(4);
+    expect(text).toContain('4 of 4 shown.');
     expect(funding_history).toEqual([
       {
         fiscal_year: 2023,
@@ -149,6 +152,7 @@ describe('a grant', () => {
         is_active: true,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        project_end: '2026-11-30',
         organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
         contact_pi: 'Quillon Marrowby',
       },
@@ -162,6 +166,7 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        project_end: '2026-11-30',
         organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
         contact_pi: 'Quillon Marrowby',
       },
@@ -175,6 +180,7 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        project_end: '2026-11-30',
         organization: 'NORTH LAKEHOLLOW STATE UNIVERSITY',
         contact_pi: 'Quillon Marrowby',
       },
@@ -188,6 +194,7 @@ describe('a grant', () => {
         is_active: false,
         budget_start: '2023-12-01',
         budget_end: '2024-11-30',
+        project_end: '2026-11-30',
         organization: 'WESTERMOOR COLLEGE',
         contact_pi: 'Wren Tolliver',
       },
@@ -200,6 +207,7 @@ describe('a grant', () => {
       total_award_amount: 860_000,
       award_years_without_amount: 1,
       median_award_amount: 400_000,
+      award_amount_spread: { min: 50_000, p25: 225_000, p75: 405_000, max: 410_000 },
       multiyear_award_years: 1,
       multiyear_award_amount: 400_000,
       multiyear_unknown_award_years: 1,
@@ -237,6 +245,76 @@ describe('a grant', () => {
       .map((line) => line.split('|').map((part) => part.trim()));
     expect(row[header.indexOf('Multiyear')]).toBe('yes');
     expect(answer.text).toContain('**Multiyear award:** yes');
+  });
+
+  it('shows each award-year project_end in funding_history and the markdown table so a shortened end is visible', async () => {
+    serve(nih, {
+      projects: [
+        grantYear(10_775_581, 'R01ES035723', 2024, {
+          award_amount: 387_661,
+          award_type: '1',
+          organization: organization('NORTHWESTERN UNIVERSITY', '9900010'),
+          project_end_date: '2028-10-31T00:00:00',
+          project_num: '1R01ES035723-01',
+        }),
+        grantYear(11_013_884, 'R01ES035723', 2025, {
+          award_amount: 15_000,
+          award_type: '5',
+          organization: organization('NORTHWESTERN UNIVERSITY', '9900010'),
+          project_end_date: '2025-05-30T00:00:00',
+          project_num: '5R01ES035723-02',
+        }),
+        grantYear(11_357_510, 'R01ES035723', 2025, {
+          award_amount: 372_660,
+          award_type: '7',
+          organization: organization('H. LEE MOFFITT CANCER CTR & RES INST', '9900011'),
+          project_end_date: '2028-10-31T00:00:00',
+          project_num: '7R01ES035723-03',
+        }),
+      ],
+    });
+    const { funding_history, text } = await getProject('R01ES035723', {
+      include_publications: false,
+    });
+    expect(funding_history.map(({ appl_id, project_end }) => ({ appl_id, project_end }))).toEqual([
+      { appl_id: 11_357_510, project_end: '2028-10-31' },
+      { appl_id: 11_013_884, project_end: '2025-05-30' },
+      { appl_id: 10_775_581, project_end: '2028-10-31' },
+    ]);
+    const [header = [], , ...rows] = text
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .map((line) => line.split('|').map((part) => part.trim()));
+    expect(header.indexOf('Project end')).toBe(header.indexOf('Budget end') + 1);
+    expect(header).toContain('Budget period active');
+    expect(header).not.toContain('Active');
+    expect(text).toContain('**Budget period active:**');
+    expect(text).not.toContain('**Active:**');
+    expect(text).toContain('**Active award-years:**');
+    expect(text).toContain('**Active award amount:**');
+    const col = header.indexOf('Project end');
+    expect(rows.map((cells) => cells[col])).toEqual(['2028-10-31', '2025-05-30', '2028-10-31']);
+  });
+
+  it('keeps a missing project_end null in funding_history and renders not reported in the table', async () => {
+    serve(nih, {
+      projects: [
+        grantYear(10_775_900, 'R01ES035724', 1986, {
+          project_end_date: null,
+          project_num: '1R01ES035724-01',
+        }),
+      ],
+    });
+    const { funding_history, text } = await getProject('R01ES035724', {
+      include_publications: false,
+    });
+    expect(funding_history[0]?.project_end).toBeNull();
+    const [header = [], , row = []] = text
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .map((line) => line.split('|').map((part) => part.trim()));
+    expect(row[header.indexOf('Project end')]).toBe('not reported');
+    expect(text).not.toMatch(/\bnull\b|undefined/);
   });
 
   it('returns every field of the award it shows', async () => {
@@ -521,15 +599,17 @@ describe('an application id', () => {
       subproject_id: '5001',
     });
     serve(nih, { projects: [orphan] });
-    const { found, funding_history, guidance, project, text, totals } =
+    const { found, funding_history, guidance, history_total, project, text, totals } =
       await getProject('10210051');
-    expect({ found, funding_history, totals }).toEqual({
+    expect({ found, funding_history, history_total, totals }).toEqual({
       found: true,
       funding_history: [],
+      history_total: 0,
       totals: null,
     });
     expect(project?.award_amount).toBe(300_000);
     expect(guidance).toMatch(/one subproject of a larger award.*no record of.*P30CA900211/);
+    expect(text).toContain('0 of 0 shown.');
     expect(text).toMatch(/### Totals over the funding history\n\nNone\./);
   });
 
@@ -543,6 +623,7 @@ describe('an application id', () => {
       record_match: null,
       project: null,
       funding_history: [],
+      history_total: 0,
       totals: null,
       related_projects: [],
       subprojects: null,
@@ -725,13 +806,35 @@ describe('a contract', () => {
     expect(guidance).toBeNull();
   });
 
-  it('is found by its appl_id with the history of its exact number', async () => {
+  it('is found by its appl_id with the history of its base contract family', async () => {
     serve(nih, { projects: orders });
     const answer = await getProject('10300001');
-    expect(answer.query).toEqual({ input: '10300001', kind: 'appl_id', resolved_as: NUMBER });
+    expect(answer.query).toEqual({
+      input: '10300001',
+      kind: 'appl_id',
+      resolved_as: 'HHSP233299900059I',
+    });
     expect(answer.project?.appl_id).toBe(10_300_001);
-    expect(answer.funding_history).toHaveLength(2);
+    expect(answer.funding_history).toHaveLength(3);
     expect(answer.related_projects).toEqual([]);
+    expect(answer.guidance).toContain('2 distinct task orders under HHSP233299900059I');
+  });
+
+  it('of a non-family contract is found by its appl_id with the history of its exact number', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(10_300_051, '233-03-0034-10', 2003, { award_amount: 40_000 }),
+        contractYear(10_300_052, '233-03-0034-10', 2004, { award_amount: 60_000 }),
+      ],
+    });
+    const answer = await getProject('10300051', { include_publications: false });
+    expect(answer.query).toEqual({
+      input: '10300051',
+      kind: 'appl_id',
+      resolved_as: '233-03-0034-10',
+    });
+    expect(answer.funding_history).toHaveLength(2);
+    expect(answer.totals).toMatchObject({ award_years: 2, total_award_amount: 100_000 });
   });
 
   it('that opens more numbers than can be read is not said to be missing', async () => {
@@ -779,6 +882,159 @@ describe('a contract', () => {
     const answer = await getProject('75N99999D00001');
     expect(answer.found).toBe(false);
     expect(answer.guidance).toBe(MISS('75N99999D00001'));
+  });
+});
+
+describe('a base contract number', () => {
+  it('resolves HHSN citations in one history request, reunites prefixed and unprefixed rows, and notes the dropped prefix', async () => {
+    const rows = [
+      contractYear(10_340_001, 'HHSN263201200031I-01', 2013, { award_amount: 100_000 }),
+      contractYear(10_340_002, '263201200031I-0-27100001-1', 2017, { award_amount: 250_000 }),
+      contractYear(10_340_003, '272201400008C-0-0-1', 2014, { award_amount: 400_000 }),
+      contractYear(10_340_004, '272201400008C-P00018-9999-1', 2021, { award_amount: 600_000 }),
+    ];
+    serve(nih, { projects: rows });
+
+    const reunited = await getProject('HHSN263201200031I', { include_publications: false });
+    expect(reunited).toMatchObject({
+      found: true,
+      query: { input: 'HHSN263201200031I', kind: 'contract', resolved_as: '263201200031I' },
+      record_match: 'latest',
+      project: { appl_id: 10_340_002 },
+      history_total: 2,
+      totals: { award_years: 2, projects: 1, total_award_amount: 350_000 },
+      related_projects: [],
+    });
+    expect(reunited.guidance).toContain('HHSN');
+    expect(reunited.guidance).not.toContain('task orders');
+    expect(askedOf(nih).map(({ criteria }) => criteria)).toEqual([
+      { project_nums: ['263201200031I'], exclude_subprojects: true },
+      { appl_ids: [10_340_002] },
+    ]);
+
+    const hyphenated = await getProject('HHSN-272-2014-00008C/AI/NIAID NIH HHS/United States', {
+      include_publications: false,
+    });
+    expect(hyphenated).toMatchObject({
+      found: true,
+      query: { kind: 'contract', resolved_as: '272201400008C' },
+      history_total: 2,
+      totals: { award_years: 2, projects: 1, total_award_amount: 1_000_000 },
+    });
+    expect(hyphenated.guidance).toContain('HHSN');
+    expect(hyphenated.guidance).not.toContain('task orders');
+    expect(hyphenated.text).toContain('272201400008C');
+  });
+
+  it('excludes off-family substring hits and suggests the full number in guidance', async () => {
+    serve(nih, {
+      projects: [contractYear(10_340_010, 'GS-10F-0050L/HHSP233201500115G', 2018)],
+    });
+    const answer = await getProject('HHSP233201500115G', { include_publications: false });
+    expect(answer).toMatchObject({
+      found: false,
+      query: { input: 'HHSP233201500115G', kind: 'contract', resolved_as: 'HHSP233201500115G' },
+      project: null,
+      funding_history: [],
+      totals: null,
+    });
+    expect(answer.guidance).toContain('1 award-year under longer or similar numbers');
+    expect(answer.guidance).toContain('"GS-10F-0050L/HHSP233201500115G"');
+    expect(answer.guidance).toContain('Send one of those whole.');
+  });
+
+  it('adds a task-order guidance line for multi-order vehicles and omits it for single-task contracts', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(10_340_021, '75N93020D00005-0-759302000001-1', 2020, { award_amount: 100 }),
+        contractYear(10_340_022, '75N93020D00005-P00002-759302000001-2', 2021, {
+          award_amount: 200,
+        }),
+        contractYear(10_340_023, '75N93020D00005-0-759302100001-1', 2022, { award_amount: 300 }),
+        contractYear(10_340_024, '75N93019C00051-0-9999-1', 2019, { award_amount: 400 }),
+        contractYear(10_340_025, '75N93019C00051-P00008-9999-2', 2020, { award_amount: 500 }),
+        contractYear(10_340_026, 'HHSP233201500059I/ HHSP23337010T', 2018, { award_amount: 600 }),
+        contractYear(10_340_027, 'HHSP233201500059I/HHSP23337001T', 2019, { award_amount: 700 }),
+      ],
+    });
+    const idiq = await getProject('75N93020D00005', { include_publications: false });
+    expect(idiq.totals).toMatchObject({ award_years: 3, projects: 1, total_award_amount: 600 });
+    expect(idiq.guidance).toContain('2 distinct task orders under 75N93020D00005');
+
+    const hhsp = await getProject('HHSP233201500059I', { include_publications: false });
+    expect(hhsp.totals).toMatchObject({ award_years: 2, projects: 1, total_award_amount: 1300 });
+    expect(hhsp.guidance).toContain('2 distinct task orders under HHSP233201500059I');
+
+    const single = await getProject('75N93019C00051', { include_publications: false });
+    expect(single.totals).toMatchObject({ award_years: 2, projects: 1, total_award_amount: 900 });
+    expect(single.guidance).toBeNull();
+  });
+
+  it('handles 5-digit N contracts with dual lookup, related 6-digit rows, publications, and pre-2007 fallback', async () => {
+    const split = [
+      contractYear(10_340_031, 'N01HC95160-16-0-0', 2007, {
+        award_amount: 100,
+        core_project_num: 'N01HC95160-',
+        principal_investigators: [lead],
+      }),
+      contractYear(10_340_032, 'N01HC95160-27-0-1', 2015, {
+        award_amount: 200,
+        core_project_num: 'N01HC95160-',
+        principal_investigators: [lead],
+      }),
+      contractYear(10_340_033, 'N01HC095160-000', 1999, {
+        award_amount: 50,
+        core_project_num: 'N01HC095160',
+        principal_investigators: [lead],
+      }),
+    ];
+    const preOnly = [
+      contractYear(10_340_041, 'N01HC095199-000', 1998, {
+        award_amount: 75,
+        core_project_num: 'N01HC095199',
+      }),
+    ];
+    const links = [
+      publicationRow({ applid: 10_340_033, coreproject: 'N01HC095160', pmid: 39_100_001 }),
+      publicationRow({ applid: 10_340_033, coreproject: 'N01HC095160', pmid: 39_100_002 }),
+      publicationRow({ applid: 10_340_041, coreproject: 'N01HC095199', pmid: 39_100_009 }),
+    ];
+    serve(nih, { projects: [...split, ...preOnly], links });
+
+    const both = await getProject('N01HC95160');
+    expect(both).toMatchObject({
+      found: true,
+      query: { input: 'N01HC95160', kind: 'contract', resolved_as: 'N01HC95160' },
+      history_total: 2,
+      totals: { award_years: 2, projects: 1, total_award_amount: 300 },
+      publications: { total_links: 2, pmids: [39_100_002, 39_100_001] },
+    });
+    expect(both.related_projects).toEqual([
+      expect.objectContaining({
+        core_project_num: 'N01HC095160',
+        first_fiscal_year: 1999,
+        last_fiscal_year: 1999,
+        shares_investigator: true,
+      }),
+    ]);
+    expect(askedOf(nih).map(({ criteria, from }) => [from, criteria])).toEqual([
+      ['projects', { project_nums: ['N01HC95160', 'N01HC095160'], exclude_subprojects: true }],
+      ['projects', { appl_ids: [10_340_032] }],
+      ['publications', { core_project_nums: ['N01HC095160'] }],
+    ]);
+
+    const fallback = await getProject('N01-HC-95199');
+    expect(fallback).toMatchObject({
+      found: true,
+      query: { input: 'N01-HC-95199', kind: 'contract', resolved_as: 'N01HC095199' },
+      history_total: 1,
+      totals: { award_years: 1, projects: 1, total_award_amount: 75 },
+      publications: { total_links: 1, pmids: [39_100_009] },
+      related_projects: [],
+    });
+    expect(fallback.guidance).toContain(
+      'The serial number 95199 was filled to six digits, as 095199.',
+    );
   });
 });
 

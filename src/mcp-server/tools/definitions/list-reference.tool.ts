@@ -9,6 +9,7 @@ import type { ToolGates } from '@/config/server-config.js';
 import * as activityCodes from '@/data/activity-codes.js';
 import * as agencies from '@/data/agencies.js';
 import * as awardTypes from '@/data/award-types.js';
+import * as countries from '@/data/countries.js';
 import * as departments from '@/data/departments.js';
 import * as fundingMechanisms from '@/data/funding-mechanisms.js';
 import * as ics from '@/data/ics.js';
@@ -26,6 +27,7 @@ import { countInput } from '../count-input.js';
 import { clampedSchema, renderClamped, renderNotice } from '../input-notes.js';
 import { cell, inline, integer, table } from '../markdown-text.js';
 import { optionalText } from '../optional-input.js';
+import { stripAccents } from '../organization-names.js';
 
 const NAME = 'nihreporter_list_reference';
 
@@ -39,6 +41,7 @@ const CODE_TOPICS = [
   'organization_types',
   'departments',
   'states',
+  'countries',
 ] as const;
 const TEXT_TOPICS = ['text_search', 'identifiers', 'amounts', 'limits'] as const;
 const TOPICS = [...CODE_TOPICS, ...TEXT_TOPICS] as const;
@@ -158,10 +161,20 @@ const CODE_LISTS: Record<CodeTopic, CodeList> = {
     asOf: usStates.AS_OF,
     entries: usStates.US_STATES.map(({ code, name }) => ({ code, name, details: null })),
   },
+  countries: {
+    source: countries.SOURCE,
+    asOf: countries.AS_OF,
+    entries: countries.COUNTRIES.map(({ aliases, code, details, name }) => ({
+      code,
+      name,
+      details: details ?? null,
+      ...(aliases && { aliases }),
+    })),
+  },
 };
 
 const TEXT_SOURCE = 'RePORTER API documentation, checked against the live API';
-const TEXT_AS_OF = '2026-12-22';
+const TEXT_AS_OF = '2026-12-25';
 
 /** Names the dataframe tools only where they exist. */
 function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic, string> {
@@ -173,6 +186,7 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **\`text_operator: "or"\`**: any one of the words is enough.
 - **\`text_operator: "advanced"\`**: AND, OR, NOT, and parentheses in \`text\` are operators, as in \`("base editing" OR "prime editing") AND NOT retina\`. AND goes before OR, and words side by side have AND between them. NOT follows a word, a phrase, or AND.
 - **Phrases:** double quotes keep words together, as in \`"electronic health record"\`. A word with punctuation inside it, such as \`COVID-19\` or \`HIV/AIDS\`, is a phrase without them.
+- **No wildcards or minus signs:** \`*\` and \`?\` are not wildcards, and a leading \`-\` or \`!\` does not exclude a word (use \`NOT\` with \`text_operator: "advanced"\`, as in \`cancer AND NOT breast\`). Singular and plural are different words: to cover both, join them with \`OR\`, as in \`(immunotherapy OR immunotherapies)\`.
 - **Accents** have to match: \`Guillain-Barré\` misses about half of what \`Guillain-Barre\` finds, and a word without its accent misses awards that only write it with one. To cover both, join them with OR.
 - **Apostrophes:** RePORTER takes a straight and a curly one inside a word for two spellings, so both are looked for, straight and curly, whichever is typed. A final \`'s\` makes another word: \`Parkinson's\` doesn't find \`Parkinson\`, and \`(Parkinson's OR Parkinson)\` with \`advanced\` finds both.
 - **People and places:** \`text\` doesn't search names. Organizations go in \`org_names\`. Investigators go in \`pi_name\` on nihreporter_search_projects or nihreporter_get_pi_portfolio; nihreporter_analyze_funding takes \`pi_profile_ids\` and no name.
@@ -185,7 +199,8 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **Grants in papers:** they are read as papers write them, such as \`NIH grant R01 CA-240638\`, \`P30 CA16042\` with a zero left out, \`RO1CA240638\` with a letter O, and \`CA240638\` without the activity code. Several grants can share a number of the last kind. nihreporter_get_project then lists them, and the \`project_nums\` filter names them in an error. The answer says which digits were filled in or letters corrected: a number that lost a digit can be another real grant.
 - **\`appl_id\`**, \`10380906\`: RePORTER's own number for one award-year. Each subproject has one too.
 - **\`subproject_id\`**: one part of a multi-project center. It shares the center's award number and fiscal year.
-- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: matched whole, since unrelated contracts share a core number. nihreporter_get_project reads one, and the \`project_nums\` filter doesn't. An older one numbered like a grant, \`N01HC095159\`, is read as a grant everywhere.
+- **Base contract number**, \`HHSN272201400008C\`, \`75N93019C00051\`, or \`N01HC95160\`: names a contract across all its modifications and fiscal years in nihreporter_get_project and in the \`project_nums\` filter. An \`HHSN\` prefix is dropped so one lookup finds both prefixed and unprefixed rows (\`HHSP\` is kept); a 5-digit \`N\` number (\`N01HC95160\`) also checks its 6-digit zero-filled form (\`N01HC095160\`) for pre-FY2007 award-years and linked articles.
+- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: a full modification, task order, or non-family number such as \`233-03-0034-10\`, matched whole in nihreporter_get_project and not accepted in \`project_nums\`. An older one numbered like a grant, \`N01HC095159\`, is read as a grant everywhere.
 - **\`profile_id\`**: one investigator account. A person who has held several accounts can have several.
 - **Study section code**, \`CIDH\`: the bracketed code that ends a study section's name. Special emphasis panels share one code per institute, such as \`ZRG1\`.
 - **Opportunity number**, \`PA-20-185\` or \`RFA-CA-21-001\`: the funding announcement an application answered.
@@ -201,7 +216,9 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **Several institutes:** an amount is the whole award. The \`administering_ic\` breakdown gives all of it to the institute that runs the award, and \`funding_ic\` gives each institute what it paid.
 - **Several investigators:** RePORTER publishes no share per person, so an investigator's total is the full amount of every award that names them. For a group, send their ids to nihreporter_analyze_funding in \`pi_profile_ids\`: it counts each award once, however many of them it names.
 - **Active awards:** their amount is money already awarded for a period that hasn't ended, not what is left to spend.
-- **Placeholders:** a few awards are published at $1 and are counted as published.`,
+- **Placeholders:** a few awards are published at $1 and are counted as published.
+- **Spread:** totals and breakdown groups include \`award_amount_spread\` (\`min\`, \`p25\`, \`p75\`, \`max\`) beside \`median_award_amount\`, using the same linear interpolation as DuckDB's \`quantile_cont\`. Prefer the quartiles (\`p25\`–\`p75\`) over \`min\` alone because of $1 placeholder awards.
+- **Terminated or shortened awards:** RePORTER carries no mark for whether an award was terminated or why. A \`project_end\` earlier than a prior award-year planned can also mean a transfer to another institution, an early renewal, or a relinquished grant, and \`award_amount\` can remain as first awarded.`,
 
     limits: `What bounds a call:
 
@@ -227,9 +244,11 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
   };
 }
 
-/** Text as the filter compares it: any case, with punctuation ignored. */
+/** Text as the filter compares it: any case, with accents and punctuation ignored. */
 function fold(text: string): string {
-  return text.toUpperCase().replace(/[^\p{L}\p{N}\s]/gu, '');
+  return stripAccents(text)
+    .toUpperCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '');
 }
 
 function matches({ aliases = [], code, name }: ListedEntry, words: readonly string[]): boolean {
@@ -270,7 +289,7 @@ export function buildListReferenceTool(gates: ToolGates) {
       topic: z
         .enum(TOPICS)
         .describe(
-          `What to look up. ics (institutes and centers) and agencies (whole agencies) list values for the agencies filter, and states for org_states. activity_codes, award_types, funding_mechanisms, spending_categories, organization_types, and departments list values for the filter of the same name. ${TEXT_TOPICS.join(', ')} explain how to use the other tools.`,
+          `What to look up. ics (institutes and centers) and agencies (whole agencies) list values for the agencies filter, states for org_states, and countries for org_countries. activity_codes, award_types, funding_mechanisms, spending_categories, organization_types, and departments list values for the filter of the same name. ${TEXT_TOPICS.join(', ')} explain how to use the other tools.`,
         ),
       filter: optionalText(
         'Words to find in a code topic, ignoring case and punctuation. Every one must appear in the code or name.',

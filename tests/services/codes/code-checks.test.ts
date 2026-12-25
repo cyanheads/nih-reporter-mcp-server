@@ -57,6 +57,11 @@ describe('what is asked', () => {
     },
     { name: 'a state', input: { org_states: ['zz'] }, criteria: { org_states: ['ZZ'] } },
     {
+      name: 'a country',
+      input: { org_countries: ['atlantis'] },
+      criteria: { org_countries: ['ATLANTIS'] },
+    },
+    {
       name: 'an organization type',
       input: { organization_types: ['schools of tides'] },
       criteria: { organization_type: ['SCHOOLS OF TIDES'] },
@@ -280,6 +285,7 @@ describe('a code without awards', () => {
       suggestions: [
         { code: 'X01', name: 'Resource Access Program' },
         { code: 'X02', name: 'Preapplication' },
+        { code: 'X06', name: null },
       ],
     },
     {
@@ -304,6 +310,15 @@ describe('a code without awards', () => {
       input: { departments: ['UROLOGIC'] },
       suggestions: [{ code: 'UROLOGY', name: null }],
     },
+    {
+      name: 'similar countries when an unrecognized country has no awards',
+      input: { org_countries: ['Tanznia'] },
+      suggestions: [
+        { code: 'TANZANIA U REP', name: 'Tanzania' },
+        { code: 'TAIWAN', name: 'Taiwan' },
+        { code: 'TAJIKISTAN', name: 'Tajikistan' },
+      ],
+    },
   ])('comes with $name', async ({ input, suggestions }) => {
     nihHolds();
     const error = await refusal(input);
@@ -311,7 +326,22 @@ describe('a code without awards', () => {
     for (const { code } of suggestions as { code: string }[]) {
       expect(error.message).toContain(code);
     }
-    expect(error.message).toMatch(/Topic: (activity_codes|departments|ics)\b/);
+    expect(error.message).toMatch(/Topic: (activity_codes|countries|departments|ics)\b/);
+  });
+
+  it('confirms an unlisted territory when NIH holds awards under it', async () => {
+    nihHolds('GREENLAND');
+    const { codeResolution, filters } = await resolve({ org_countries: ['Greenland'] });
+    expect(filters.org_countries).toEqual(['GREENLAND']);
+    expect(codeResolution).toEqual([
+      {
+        input: 'org_countries',
+        value: 'Greenland',
+        sent_as: 'GREENLAND',
+        status: 'unlisted_confirmed',
+        note: null,
+      },
+    ]);
   });
 });
 

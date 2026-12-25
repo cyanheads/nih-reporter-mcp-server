@@ -5,7 +5,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { exactSpellings, nameFinder, sharedNames } from '@/mcp-server/tools/organization-names.js';
+import {
+  exactSpellings,
+  expandOrgNames,
+  nameFinder,
+  sharedNames,
+  stripAccents,
+} from '@/mcp-server/tools/organization-names.js';
 import { cpuStopwatch } from '../../helpers/cpu.js';
 
 describe('exactSpellings', () => {
@@ -43,6 +49,20 @@ describe('exactSpellings', () => {
   });
 });
 
+describe('expandOrgNames', () => {
+  it('keeps plain ASCII names unchanged and adds accent-stripped forms once', () => {
+    expect(expandOrgNames(['WESTERMOOR COLLEGE'])).toEqual(['WESTERMOOR COLLEGE']);
+    expect(expandOrgNames(['Université de Montréal'])).toEqual([
+      'Université de Montréal',
+      'Universite de Montreal',
+    ]);
+    expect(expandOrgNames(['Université de Montréal', 'Universite de Montreal'])).toEqual([
+      'Université de Montréal',
+      'Universite de Montreal',
+    ]);
+  });
+});
+
 describe('nameFinder', () => {
   it('compares whole names without case and repeated spaces', () => {
     const find = nameFinder('Va  Medical Center', 'exact');
@@ -56,6 +76,13 @@ describe('nameFinder', () => {
     const find = nameFinder('Univ  westermoor', 'contains');
     expect(['UNIVERSITY OF WESTERMOOR', 'WESTERMOOR STATE  UNIVERSITY'].every(find)).toBe(true);
     expect(['WESTERMOOR COLLEGE', 'EAST-WESTERMOOR UNIVERSITY'].some(find)).toBe(false);
+  });
+
+  it('folds accents for both exact and contains matching', () => {
+    expect(nameFinder('Université de Montréal', 'exact')('UNIVERSITE DE MONTREAL')).toBe(true);
+    expect(nameFinder('Universite de Montreal', 'exact')('UNIVERSITÉ DE MONTRÉAL')).toBe(true);
+    expect(nameFinder('Université Montréal', 'contains')('UNIVERSITE DE MONTREAL')).toBe(true);
+    expect(nameFinder('École', 'contains')('ECOLE POLYTECHNIQUE')).toBe(true);
   });
 });
 
@@ -108,6 +135,21 @@ describe('sharedNames', () => {
     expect(shared(['TIDE'], ['TIDE LAB', 'Tide Lab', 'TIDE  LAB'])).toEqual([]);
   });
 
+  it('matches accented values against plain names and treats accented/plain duplicates as one', () => {
+    const on = ['UNIVERSITE DE MONTREAL', 'ECOLE DE MONTREAL'];
+    expect(shared(['Montréal', 'Montreal'], on)).toEqual([
+      {
+        values: ['Montreal'],
+        exact: [],
+        organizations: [
+          { name: 'ECOLE DE MONTREAL', awardYears: 1 },
+          { name: 'UNIVERSITE DE MONTREAL', awardYears: 1 },
+        ],
+      },
+    ]);
+    expect(shared(['Université de Montréal'], on)).toEqual([]);
+  });
+
   it.each([
     { name: 'there are no values', given: undefined, on: names },
     { name: 'there are no rows', given: ['WESTERMOOR'], on: [] },
@@ -132,6 +174,11 @@ describe('a value of any length', () => {
       Array.from({ length: length / 6 }, (_, index) => `W${index}`).join(' '),
     'one long word': (length: number) => 'W'.repeat(length),
     'spaces between two words': (length: number) => `W${' '.repeat(length)}W`,
+    'combining accent pile': (length: number) => `a${'\u0301\u0323'.repeat(length / 2)}`,
+    'precomposed accents': (length: number) =>
+      'Université de Montréal '.repeat(Math.ceil(length / 23)).slice(0, length),
+    'section line breaks': (length: number) => `${'§1 x'.repeat(length / 4)}\ny`,
+    'crlf spaces': (length: number) => '  \r\n'.repeat(length / 4),
   };
   const names = Array.from({ length: 600 }, (_, index) => `WESTERMOOR WING ${index}`);
 
@@ -140,6 +187,8 @@ describe('a value of any length', () => {
     (shape) => {
       const value = SHAPES[shape](80_000);
       const cpuMs = cpuStopwatch();
+      stripAccents(value);
+      expandOrgNames([value]);
       exactSpellings(value);
       names.some(nameFinder(value, 'exact'));
       sharedNames({ org_match: 'contains', org_names: [value] }, names);

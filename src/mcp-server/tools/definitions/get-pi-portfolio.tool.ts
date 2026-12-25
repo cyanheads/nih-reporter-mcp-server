@@ -150,7 +150,7 @@ const projectSchema = z
     project_key: z
       .string()
       .describe(
-        'Core project number of a grant, or full award number of a contract or other award.',
+        'Core project number of a grant, normalized base number of a recognized contract, or full award number of any other award.',
       ),
     title: projectRowSchema.shape.title,
     activity_code: projectRowSchema.shape.activity_code,
@@ -390,7 +390,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         '"Last, First" is best. "First Last", a last name alone, or a last name with initials ("Doudna JA") also works. Titles, degrees, and suffixes such as Jr are left out of the search. It finds longer names that contain these parts too. Send either this or pi_profile_id.',
       ),
       org_name: optionalText(
-        "Narrows a name search to awards of this organization, which is where the contact investigator works. Use RePORTER's name for it, or leading parts of its words. A full name can match other institutions too: Washington University also finds the University of Washington. Not allowed with pi_profile_id.",
+        "Narrows a name search to awards of this organization, which is where the contact investigator works. Use RePORTER's name for it, or leading parts of its words. A full name can match other institutions too: Washington University also finds the University of Washington. Needs at least one letter or digit, and is not allowed with pi_profile_id.",
       ),
       fiscal_years: optionalList(z.number().int().min(1985), {
         max: 50,
@@ -472,7 +472,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       publication_links: publicationLinksSchema
         .nullable()
         .describe(
-          'Articles linked to every grant that names the person, listed in projects or not, by anyone who worked on them, center and training grants included. This is not a count of papers by this person. Null when there is no grant to look up.',
+          'Articles linked to every grant or 5-digit N contract that names the person, listed in projects or not, by anyone who worked on them, center and training grants included. This is not a count of papers by this person. Null when there is no grant or linked contract to look up.',
         ),
       truncated: z
         .boolean()
@@ -490,6 +490,15 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         when: 'pi_name holds no letter.',
         recovery:
           'Send a name such as "Last, First", or a last name alone, and call nihreporter_get_pi_portfolio again.',
+        thrownBy: 'service',
+      },
+      {
+        reason: 'invalid_filter',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'org_name holds no letter or digit.',
+        recovery:
+          'Send an organization name with letters or digits, such as "Mayo", or omit org_name, and call nihreporter_get_pi_portfolio again.',
         thrownBy: 'service',
       },
       {
@@ -683,7 +692,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
                       'Last fiscal year',
                       'Award-years',
                       'Total amount',
-                      'Active',
+                      'Budget period active',
                     ],
                     result.projects.map((project) => [
                       cell(project.project_key),

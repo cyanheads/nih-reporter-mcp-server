@@ -151,13 +151,14 @@ describe('refusals', () => {
   });
 
   describe('invalid_identifier', () => {
-    it('lists every value that is not a grant number, as it was given', async () => {
+    it('lists every value that is not a grant or base contract number, as it was given', async () => {
       const error = await refusal({
         project_nums: [
           'R01CA900001',
           'r01ca900',
           '10000001',
           'HHSP233209900059I',
+          '233-03-0034-10',
           '5P30CA900010-10',
           'N01HC95160-27-0-1',
           'CA900011, CA900012',
@@ -171,25 +172,102 @@ describe('refusals', () => {
           rejected: [
             'r01ca900',
             '10000001',
-            'HHSP233209900059I',
+            '233-03-0034-10',
             'N01HC95160-27-0-1',
             'CA900011, CA900012',
           ],
         },
       });
       expect(error.message).toBe(
-        'Each entry of project_nums has to be one grant number, and these are not: "r01ca900", "10000001", "HHSP233209900059I", "N01HC95160-27-0-1", "CA900011, CA900012".',
+        'Each entry of project_nums has to be one grant or base contract number, and these are not: "r01ca900", "10000001", "233-03-0034-10", "N01HC95160-27-0-1", "CA900011, CA900012".',
       );
+    });
+  });
+
+  describe('invalid_filter', () => {
+    it.each<{ input: FilterInput; name: string; rejected: string[] }>([
+      {
+        name: 'opportunity_numbers "***"',
+        input: { opportunity_numbers: ['***'] },
+        rejected: ['***'],
+      },
+      { name: 'opportunity_numbers "*"', input: { opportunity_numbers: ['*'] }, rejected: ['*'] },
+      { name: 'opportunity_numbers "-"', input: { opportunity_numbers: ['-'] }, rejected: ['-'] },
+      {
+        name: 'opportunity_numbers "---"',
+        input: { opportunity_numbers: ['---'] },
+        rejected: ['---'],
+      },
+      { name: 'opportunity_numbers "."', input: { opportunity_numbers: ['.'] }, rejected: ['.'] },
+      {
+        name: 'mixed valid and punctuation-only opportunity_numbers',
+        input: { opportunity_numbers: ['PAR-21-035', '***', '-'] },
+        rejected: ['***', '-'],
+      },
+      { name: 'org_names "*" in contains mode', input: { org_names: ['*'] }, rejected: ['*'] },
+      {
+        name: 'org_names "*" in exact mode',
+        input: { org_names: ['*'], org_match: 'exact' },
+        rejected: ['*'],
+      },
+      { name: 'org_names "-" in contains mode', input: { org_names: ['-'] }, rejected: ['-'] },
+      {
+        name: 'org_names "." in exact mode',
+        input: { org_names: ['.'], org_match: 'exact' },
+        rejected: ['.'],
+      },
+      { name: 'org_names "---"', input: { org_names: ['---'] }, rejected: ['---'] },
+    ])('refuses $name before calling NIH', async ({ input, rejected }) => {
+      const error = await refusal(input);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_filter', rejected },
+      });
+      for (const value of rejected) expect(error.message).toContain(`"${value}"`);
+    });
+
+    it('accepts valid opportunity numbers, prefixes, wildcards, and org names with letters or digits', () => {
+      expect(() =>
+        validateFilters(
+          filtersFrom({
+            opportunity_numbers: [
+              'PAR-21-035',
+              'par-21-035',
+              'CA98-013',
+              'PA-20-18',
+              'RFA-CA-21',
+              'PAR-21-*',
+              'RFA-*-21-001',
+            ],
+            org_names: ['3M', 'A&M', 'LAKEHOLLOW'],
+          }),
+        ),
+      ).not.toThrow();
     });
   });
 });
 
 describe('readGrantNumbers', () => {
   it('pairs each value with what it is read as and keeps the order', () => {
-    expect(readGrantNumbers(['5R01CA900001-03', 'ca900011', 'p30 ca900010'])).toMatchObject([
+    expect(
+      readGrantNumbers([
+        '5R01CA900001-03',
+        'ca900011',
+        'p30 ca900010',
+        'HHSN272201400008C',
+        '75N93019C00051',
+        'N01HC95160',
+      ]),
+    ).toMatchObject([
       { grant: { kind: 'grant', core: 'R01CA900001' }, value: '5R01CA900001-03' },
       { grant: { kind: 'short', number: 'CA900011' }, value: 'ca900011' },
       { grant: { kind: 'grant', core: 'P30CA900010' }, value: 'p30 ca900010' },
+      { grant: { kind: 'contract', base: '272201400008C' }, value: 'HHSN272201400008C' },
+      { grant: { kind: 'contract', base: '75N93019C00051' }, value: '75N93019C00051' },
+      {
+        grant: { kind: 'contract', base: 'N01HC95160', zeroFilledCore: 'N01HC095160' },
+        value: 'N01HC95160',
+      },
     ]);
     expect(readGrantNumbers([])).toEqual([]);
   });

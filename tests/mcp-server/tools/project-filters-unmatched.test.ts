@@ -62,6 +62,8 @@ describe('org_names as whole names', () => {
     expect(finds('Westermoor College', 'WESTERMOOR COLLEGE', 'exact')).toBe(true);
     expect(finds('WESTERMOOR COLLEGE', 'WESTERMOOR  COLLEGE', 'exact')).toBe(true);
     expect(finds('WESTERMOOR  COLLEGE', 'WESTERMOOR  COLLEGE', 'exact')).toBe(true);
+    expect(finds('Université de Montréal', 'UNIVERSITE DE MONTREAL', 'exact')).toBe(true);
+    expect(finds('Université de Montréal', 'UNIVERSITE DE MONTREAL', 'contains')).toBe(true);
     expect(finds('WESTERMOORCOLLEGE', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
     expect(finds('WESTERMOOR', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
     expect(finds('COLLEGE WESTERMOOR', 'WESTERMOOR COLLEGE', 'exact')).toBe(false);
@@ -69,20 +71,27 @@ describe('org_names as whole names', () => {
 });
 
 describe('the other filters without a table', () => {
-  it('compares countries and opportunity numbers whole, ignoring case', () => {
-    const row = {
-      opportunity_number: 'PAR-00-001',
-      organization: { org_country: 'NEW ZEALAND' },
-    };
+  it('compares opportunity numbers as case-insensitive substrings with * wildcards', () => {
+    const rows = [
+      { opportunity_number: 'PAR-00-001' },
+      { opportunity_number: 'PA-20-185' },
+      { opportunity_number: 'RFA-LM-21-001' },
+    ];
     const input = {
-      org_countries: ['new zealand', 'ZEALAND', 'CANADA'],
-      opportunity_numbers: ['par-00-001', 'PAR-00-00', 'RFA-CA-00-001'],
+      opportunity_numbers: [
+        'par-00-001',
+        'PAR-00-00',
+        'AR-00-001',
+        'PA-20-18',
+        'PAR-00-*',
+        'RFA-*-21-001',
+        'RFA-CA-00-001',
+        'PAR-*-002',
+      ],
     };
-    expect(unmatched(input, row)).toEqual([
-      { filter: 'org_countries', value: 'ZEALAND' },
-      { filter: 'org_countries', value: 'CANADA' },
-      { filter: 'opportunity_numbers', value: 'PAR-00-00' },
+    expect(unmatched(input, ...rows)).toEqual([
       { filter: 'opportunity_numbers', value: 'RFA-CA-00-001' },
+      { filter: 'opportunity_numbers', value: 'PAR-*-002' },
     ]);
   });
 
@@ -91,6 +100,35 @@ describe('the other filters without a table', () => {
     expect(unmatched({ project_nums: ['R01CA900001', 'R01CA900002', 'R01CA90000'] }, row)).toEqual([
       { filter: 'project_nums', value: 'R01CA900002' },
       { filter: 'project_nums', value: 'R01CA90000' },
+    ]);
+  });
+
+  it('compares contract base numbers across prefixed/unprefixed rows and expanded 5-digit N pairs', () => {
+    const hhsnRow = { core_project_num: 'HSN26320120', project_num: 'HHSN263201200031I-01' };
+    const offFamily = {
+      core_project_num: 'GS-10F-0050',
+      project_num: 'GS-10F-0050L/HHSP233201500115G',
+    };
+    const fiveDigitN = { core_project_num: 'N01HC95160-', project_num: 'N01HC95160-16-0-0' };
+    const sixDigitN = { core_project_num: 'N01HC095159', project_num: 'N01HC095159-000' };
+
+    expect(
+      unmatched(
+        { project_nums: ['263201200031I', 'HHSP233201500115G', '75N93019C00051'] },
+        hhsnRow,
+        offFamily,
+      ),
+    ).toEqual([
+      { filter: 'project_nums', value: 'HHSP233201500115G' },
+      { filter: 'project_nums', value: '75N93019C00051' },
+    ]);
+
+    // Expanded 5-digit N pair matches if either 5-digit or 6-digit rows are present, without flagging the unused twin.
+    expect(unmatched({ project_nums: ['N01HC95160', 'N01HC095160'] }, fiveDigitN)).toEqual([]);
+    expect(unmatched({ project_nums: ['N01HC95159', 'N01HC095159'] }, sixDigitN)).toEqual([]);
+    // When neither spelling matches, only the 5-digit base is flagged (not the auto-expanded twin).
+    expect(unmatched({ project_nums: ['N01HC99999', 'N01HC099999'] }, hhsnRow)).toEqual([
+      { filter: 'project_nums', value: 'N01HC99999' },
     ]);
   });
 });
@@ -169,6 +207,7 @@ describe('a set of rows', () => {
   it('reports every value when there are no rows, and nothing for filters with a table', () => {
     const input = {
       agencies: ['NCI'],
+      org_countries: ['CANADA'],
       org_names: ['WESTERMOOR'],
       org_states: ['MN'],
       project_nums: ['R01CA900001'],
@@ -184,18 +223,17 @@ describe('a set of rows', () => {
     expect(unmatchedValues(filtersFrom({ project_nums: ['R01CA900001'] }), null)).toBeNull();
     expect(unmatchedValues(filtersFrom({ pi_profile_ids: [701] }), null)).toBeNull();
     expect(unmatchedValues(filtersFrom({ agencies: ['NCI'] }), null)).toEqual([]);
+    expect(unmatchedValues(filtersFrom({ org_countries: ['CANADA'] }), null)).toEqual([]);
   });
 
   it('reads rows that carry none of these values', () => {
     const bare = { core_project_num: null, opportunity_number: null, organization: null };
     const input = {
       org_names: ['NULL'],
-      org_countries: ['NULL'],
       opportunity_numbers: ['NULL'],
     };
     expect(unmatched(input, bare, at(null))).toEqual([
       { filter: 'org_names', value: 'NULL' },
-      { filter: 'org_countries', value: 'NULL' },
       { filter: 'opportunity_numbers', value: 'NULL' },
     ]);
   });

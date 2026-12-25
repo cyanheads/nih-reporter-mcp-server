@@ -132,6 +132,9 @@ describe('articles', () => {
     expect(answer.unlinked_pmids).toEqual([1, 2]);
     expect(answer.truncated).toBe(false);
     expect(answer.notice).toMatch(/links no grant to .*isn't evidence that NIH didn't fund/);
+    expect(answer.text).toContain('- **Unlinked PMIDs:** 1, 2');
+    expect(answer.text).not.toContain('### PMID 1');
+    expect(answer.text).not.toContain('### PMID 2');
     expect(nih.requests).toHaveLength(1);
   });
 
@@ -143,8 +146,21 @@ describe('articles', () => {
     expect(articles.map(({ linked }) => linked)).toEqual([true, false]);
     expect(unlinked_pmids).toEqual([12_345_678]);
     expect(notice).toMatch(/links no grant to .*isn't evidence that NIH didn't fund it/);
-    expect(text).toMatch(/### PMID 12345678\n\n\*\*Linked to a grant:\*\* no/);
+    expect(text).toContain('- **Unlinked PMIDs:** 12345678');
+    expect(text).not.toContain('### PMID 12345678');
     expect(text).toMatch(/### PMID 33000002\n\n\*\*Linked to a grant:\*\* yes/);
+  });
+
+  it('still renders an unlinked article section if its PMID is absent from unlinked_pmids', () => {
+    const content =
+      TOOLS.links.format?.({
+        projects: [],
+        articles: [{ pmid: 99_999_999, linked: false, grants: [] }],
+        unlinked_pmids: [],
+        deferred: [],
+        truncated: false,
+      }) ?? [];
+    expect(textOf({ content })).toMatch(/### PMID 99999999\n\n\*\*Linked to a grant:\*\* no/);
   });
 
   it.each([

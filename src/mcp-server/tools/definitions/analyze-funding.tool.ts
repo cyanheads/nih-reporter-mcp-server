@@ -50,6 +50,7 @@ import {
   codeResolutionSchema,
   emptyYearsNotice,
   leftOutNotice,
+  offFamilyProjectNumsNotice,
   possessiveNotice,
   renderAppliedFilters,
   renderClamped,
@@ -57,14 +58,18 @@ import {
   renderNotice,
   renderUnmatchedValues,
   sharedNamesNotice,
+  sharedOpportunitiesNotice,
+  textSyntaxNotice,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
 import { inline, integer, usd, yesNo } from '../markdown-text.js';
+import { sharedOpportunities } from '../opportunity-numbers.js';
 import { blankAsUnset, listWithDefault } from '../optional-input.js';
 import { sharedNames } from '../organization-names.js';
 import {
   appliedFilters,
+  offFamilyProjectNums,
   type ProjectFilters,
   projectFilterShape,
   toCriteria,
@@ -216,6 +221,9 @@ function multiyearNotice({
 const SEE_ALL_ORGANIZATIONS =
   'group_by "organization" lists them all. Raise group_limit if it shows only some.';
 
+const SEE_ALL_OPPORTUNITIES =
+  'group_by "opportunity_number" lists them all. Raise group_limit if it shows only some.';
+
 /** What the notices about a finished cohort go by. */
 interface TotalsFacts {
   /** The rows that count, one for each award-year in the totals. */
@@ -257,7 +265,16 @@ function totalsNotices({
       ),
       { isWholeSet: true, seeAll: SEE_ALL_ORGANIZATIONS },
     ),
+    ...sharedOpportunitiesNotice(
+      sharedOpportunities(
+        filters,
+        countedRows.map(({ opportunity_number }) => opportunity_number),
+      ),
+      { isWholeSet: true, seeAll: SEE_ALL_OPPORTUNITIES },
+    ),
+    ...offFamilyProjectNumsNotice(offFamilyProjectNums(filters, countedRows), { isWholeSet: true }),
     ...possessiveNotice(filters),
+    ...textSyntaxNotice(filters),
     ...emptyYearsNotice(filters, [...years]),
   );
   const now = currentFiscalYear();
@@ -506,9 +523,9 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: "A project_nums value isn't a grant number, or holds more than one.",
+        when: "A project_nums value isn't a grant or base contract number, or holds more than one.",
         recovery:
-          'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+          'Send grant numbers such as R01CA240638 or base contract numbers such as HHSN272201400008C or 75N93019C00051, one to an entry. For a full contract modification number or an appl_id use nihreporter_get_project.',
         thrownBy: 'service',
       },
       {
@@ -546,6 +563,15 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         when: 'text has no one reading, as with an open quote or an operator that joins nothing.',
         recovery:
           'Correct text as this error says and call nihreporter_analyze_funding again. nihreporter_list_reference topic text_search has the syntax.',
+        thrownBy: 'service',
+      },
+      {
+        reason: 'invalid_filter',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'An entry in org_names or opportunity_numbers holds no letter or digit.',
+        recovery:
+          'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_analyze_funding again.',
         thrownBy: 'service',
       },
       {
@@ -646,7 +672,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         );
       } else {
         // Worth knowing before the rest of the set is read.
-        notices.push(...possessiveNotice(filters));
+        notices.push(...possessiveNotice(filters), ...textSyntaxNotice(filters));
       }
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 

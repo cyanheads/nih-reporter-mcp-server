@@ -63,6 +63,7 @@ describe('the log', () => {
     'conflicting_filters',
     'denied_function',
     'denied_function_in_plan',
+    'invalid_filter',
     'invalid_identifier',
     'invalid_name',
     'invalid_range',

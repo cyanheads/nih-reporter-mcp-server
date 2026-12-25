@@ -7,7 +7,12 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { ACTIVITY_CODES } from '@/data/activity-codes.js';
-import { type ProjectId, parseProjectId } from '@/mcp-server/tools/project-id.js';
+import {
+  contractBaseOf,
+  type ProjectId,
+  parseProjectId,
+  zeroFilledContractCore,
+} from '@/mcp-server/tools/project-id.js';
 import { cpuStopwatch } from '../../helpers/cpu.js';
 
 const grant = (projectNum: string | null, type: string | null = null): ProjectId => ({
@@ -106,6 +111,8 @@ function readingOf(input: string): string | null {
       return `grant ${id.core}${id.projectNum ? ` ${id.projectNum}` : ''}`;
     case 'short':
       return `short ${id.number}${id.projectNum ? ` ${id.projectNum}` : ''}`;
+    case 'contract':
+      return `contract ${id.base}${id.zeroFilledCore ? ` (${id.zeroFilledCore})` : ''}`;
     case 'other':
       return `other ${id.projectNum}`;
     default:
@@ -122,6 +129,8 @@ function writtenAs(id: ProjectId): string {
       return id.projectNum ?? id.core;
     case 'short':
       return id.projectNum ?? id.number;
+    case 'contract':
+      return id.base;
     case 'other':
       return id.projectNum;
   }
@@ -228,6 +237,7 @@ describe('a grant number as papers write it', () => {
     ['P30 CA16042', 'grant P30CA016042', FILLED('16042', '016042')],
     ['CA2898', 'short CA002898', FILLED('2898', '002898')],
     ['RO1CA900001', 'grant R01CA900001', 'The activity code RO1 was read as R01.'],
+    ['ZO1CA900001', 'grant Z01CA900001', 'The activity code ZO1 was read as Z01.'],
     ['R01CA90O001', 'grant R01CA900001', 'The serial number 90O001 was read as 900001.'],
     [
       'T32 GMO7759',
@@ -391,8 +401,8 @@ describe('an activity code', () => {
     }
   });
 
-  // On award rows and in no bundled table.
-  it.each(['ZIA', 'ZIC', 'ZIE', 'Z01', 'R10', 'H84', 'R09'])(
+  // In no bundled table.
+  it.each(['Q01', 'W99', 'J01'])(
     'keeps its letters when it is %s, which no table lists',
     (code) => {
       expect(readingOf(`${code}CA900001`)).toBe(`grant ${code}CA900001`);
@@ -405,7 +415,6 @@ describe('an activity code', () => {
     // K11 and KL1 are both listed, so this could be either.
     ['KLITR900421', 'KLITR900421'],
     // No listed code comes of it.
-    ['ZO1CA900001', 'ZO1CA900001'],
     ['QO1CA900001', 'QO1CA900001'],
   ])('is left as typed in %j', (input, core) => {
     const id = parseProjectId(input);
@@ -482,18 +491,91 @@ describe('an application id', () => {
   );
 });
 
+describe('a base contract number', () => {
+  it.each<[input: string, reading: string, note?: string]>([
+    ['272201400008C', 'contract 272201400008C'],
+    ['272-2014-00008C', 'contract 272201400008C'],
+    [
+      'HHSN272201400008C',
+      'contract 272201400008C',
+      'The HHSN prefix was dropped so 272201400008C matches both prefixed and unprefixed RePORTER rows.',
+    ],
+    [
+      'HHSN-272-2014-00008C',
+      'contract 272201400008C',
+      'The HHSN prefix was dropped so 272201400008C matches both prefixed and unprefixed RePORTER rows.',
+    ],
+    [
+      'hhsn999999900001e',
+      'contract 999999900001E',
+      'The HHSN prefix was dropped so 999999900001E matches both prefixed and unprefixed RePORTER rows.',
+    ],
+    [
+      'NIH contract HHSN272201400008C/AI/NIAID NIH HHS/United States',
+      'contract 272201400008C',
+      'The HHSN prefix was dropped so 272201400008C matches both prefixed and unprefixed RePORTER rows.',
+    ],
+    [
+      '(HHSN272201400008C).',
+      'contract 272201400008C',
+      'The HHSN prefix was dropped so 272201400008C matches both prefixed and unprefixed RePORTER rows.',
+    ],
+    ['HHSP233209900059I', 'contract HHSP233209900059I'],
+    ['HHSP-233-2099-00059I', 'contract HHSP233209900059I'],
+    ['HHSP233201500059I (ACF)', 'contract HHSP233201500059I'],
+    ['75N93019C00051', 'contract 75N93019C00051'],
+    ['75N93020D00005', 'contract 75N93020D00005'],
+    ['75N-930-19-C-00051', 'contract 75N93019C00051'],
+    ['75N93019C00051/AI/NIAID NIH HHS/United States', 'contract 75N93019C00051'],
+    ['N01HC95160', 'contract N01HC95160 (N01HC095160)'],
+    ['N01-HC-95159', 'contract N01HC95159 (N01HC095159)'],
+    ['N01 HC 95160/HL/NHLBI NIH HHS/United States', 'contract N01HC95160 (N01HC095160)'],
+    ['NO1-HC-95159', 'contract N01HC95159 (N01HC095159)', 'The activity code NO1 was read as N01.'],
+    [
+      'N01HC9516O',
+      'contract N01HC95160 (N01HC095160)',
+      'The serial number 9516O was read as 95160.',
+    ],
+  ])('reads %j as %j', (input, reading, note) => {
+    expect(readingOf(input)).toBe(reading);
+    const id = parseProjectId(input);
+    expect(id !== null && 'note' in id ? id.note : undefined).toBe(note);
+  });
+
+  it('extracts normalized base contract numbers with contractBaseOf and rejects off-family shapes', () => {
+    expect(contractBaseOf('272201400008C-0-0-1')).toBe('272201400008C');
+    expect(contractBaseOf('HHSN263201200031I-01')).toBe('263201200031I');
+    expect(contractBaseOf('263201200031I-0-27100001-1')).toBe('263201200031I');
+    expect(contractBaseOf('HHSP233201500059I/ HHSP23337010T')).toBe('HHSP233201500059I');
+    expect(contractBaseOf('75N93020D00005-P00005-759302000001-3')).toBe('75N93020D00005');
+    expect(contractBaseOf('N01HC95160-16-0-0')).toBe('N01HC95160');
+    expect(contractBaseOf('N01HC95160')).toBe('N01HC95160');
+    // Off-family or non-contract numbers return null.
+    expect(contractBaseOf('GS-10F-0050L/HHSP233201500115G')).toBeNull();
+    expect(contractBaseOf('HHSP23320095631WC-01')).toBeNull();
+    expect(contractBaseOf('HHSP23337003T-03')).toBeNull();
+    expect(contractBaseOf('N01HC095160-000')).toBeNull();
+    expect(contractBaseOf('233-03-0034-10')).toBeNull();
+    expect(contractBaseOf('5R01CA240638-03')).toBeNull();
+    expect(contractBaseOf(null)).toBeNull();
+    expect(zeroFilledContractCore('N01HC95160')).toBe('N01HC095160');
+    expect(zeroFilledContractCore('272201400008C')).toBeNull();
+  });
+});
+
 describe('a contract number', () => {
   it.each([
-    ['HHSP233209900059I', 'HHSP233209900059I'],
     ['75N99900D00001-P00005-759990000001-3', '75N99900D00001-P00005-759990000001-3'],
     ['75n99900d00001-0-1', '75N99900D00001-0-1'],
     ['75N999.00D1', '75N999.00D1'],
     // Older ones have no letter in them.
     ['999-03-0099-10', '999-03-0099-10'],
+    ['233-03-0034-10', '233-03-0034-10'],
     ['90YR0059-05', '90YR0059-05'],
     ['OD-92-003', 'OD-92-003'],
-    ['HHSN999999900001E', 'HHSN999999900001E'],
     ['GS-10F-0050L/HHSP233209900115G', 'GS-10F-0050L/HHSP233209900115G'],
+    ['HHSP23320095631WC-01', 'HHSP23320095631WC-01'],
+    ['HHSP23337003T-03', 'HHSP23337003T-03'],
     // These open like a grant number. The three numbers at the end are what a grant never has.
     ['N01HC95160-27-0-1', 'N01HC95160-27-0-1'],
     ['N01HC095159-19-0-0', 'N01HC095159-19-0-0'],
@@ -511,8 +593,6 @@ describe('an older contract', () => {
     ['N01HC900159', 'grant N01HC900159'],
     ['N01HC900049-013', 'grant N01HC900049 N01HC900049-013'],
     ['N01ES900700-005042', 'grant N01ES900700 N01ES900700-005042'],
-    ['N01-HC-95159', 'grant N01HC095159'],
-    ['NO1-HC-95159', 'grant N01HC095159'],
   ])('is read like a grant when it is numbered like one: %j', (input, reading) => {
     expect(readingOf(input)).toBe(reading);
   });
@@ -564,6 +644,10 @@ describe('anything else', () => {
     ['an address that goes on', `reporter.nih.gov/search/${'a'.repeat(100_000)}`],
     ['labels of an address', 'a.'.repeat(50_000)],
     ['accents', `R01CA900001${'\u0301\u0323'.repeat(50_000)}`],
+    ['HHS prefixes before a contract', `${'HHS'.repeat(33_333)}272201400008C`],
+    ['HHSN hyphens', 'HHSN-'.repeat(20_000)],
+    ['contract with trailing brackets', `HHSN272201400008C${')'.repeat(100_000)}x`],
+    ['contract with PubMed tail', `75N93019C00051/AI/${'NIH'.repeat(33_333)}1`],
   ])(
     'is refused in time that grows with it when it is 100,000 characters of %s',
     (_name, input) => {
@@ -573,6 +657,16 @@ describe('anything else', () => {
       expect(cpuMs()).toBeLessThan(250);
     },
   );
+
+  it.each<[name: string, input: string]>([
+    ['spaces before contract base', `${' '.repeat(100_000)}272201400008C-0-0-1`],
+    ['long contract suffix', `75N93020D00005-${'0-'.repeat(50_000)}1`],
+    ['long non-contract prefix', `${'GS-10F-'.repeat(15_000)}/HHSP233201500115G`],
+  ])('runs contractBaseOf linearly on 100,000+ characters of %s', (_name, input) => {
+    const cpuMs = cpuStopwatch();
+    contractBaseOf(input);
+    expect(cpuMs()).toBeLessThan(250);
+  });
 });
 
 describe('any grant number', () => {
@@ -614,7 +708,14 @@ describe('any grant number', () => {
         const cut = serial.slice(0, kept);
         const read = parseProjectId(`${activity}${ic}${cut}`);
         if (kept < 4) expect(read).toBeNull();
-        else expect(read).toMatchObject({ note: expect.stringContaining(`${cut} was filled to`) });
+        else if (kept === 5 && /^N\d{2}$/.test(activity)) {
+          expect(read).toEqual({
+            kind: 'contract',
+            base: `${activity}${ic}${cut}`,
+            zeroFilledCore: `${activity}${ic}0${cut}`,
+          });
+        } else
+          expect(read).toMatchObject({ note: expect.stringContaining(`${cut} was filled to`) });
         expect(parseProjectId(`${activity}${ic}${serial}${added}`)).toBeNull();
       }),
     );
@@ -728,6 +829,7 @@ describe('any text', () => {
       fc.constantFrom(
         ...['NIH', 'grant', 'no.', 'R01', 'RO1', 'K99', 'CA', 'HL', '16042', '240638', 'O7759'],
         ...['5', '-', '/', '-03', 'A1', 'S1', '(', ')', '.', ' ', '-0-1', 'N01', '/CA/NCI'],
+        ...['HHSN', 'HHSP', '272201400008C', '75N93019C00051', '95160'],
         ...[' to ', 'T.L.', '2019', ' renewed'],
       ),
       { minLength: 1, maxLength: 8 },

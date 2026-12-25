@@ -254,11 +254,114 @@ describe('one filter alone', () => {
     expect(Object.keys(projectFilterShape).filter((name) => !inputs.has(name))).toEqual([]);
   });
 
-  it('upper-cases countries, which the source spells that way, and reports what it sent', async () => {
-    expect(await run({ org_countries: ['New Zealand'] })).toEqual({
-      applied: { org_countries: ['NEW ZEALAND'] },
-      criteria: { org_countries: ['NEW ZEALAND'] },
+  it('resolves countries and preserves the typed value in code_resolution', async () => {
+    nih.projects(projectRows(1));
+    const { applied, codeResolution } = await settle(
+      searchWith({ org_countries: ['New Zealand'] }),
+    );
+    expect(Object.fromEntries(applied.map(({ filter, values }) => [filter, values]))).toEqual({
+      org_countries: ['NEW ZEALAND'],
     });
+    expect(nih.requests.at(-1)?.body.criteria).toEqual({ org_countries: ['NEW ZEALAND'] });
+    expect(codeResolution).toEqual([
+      {
+        input: 'org_countries',
+        value: 'New Zealand',
+        sent_as: 'NEW ZEALAND',
+        status: 'normalized',
+        note: null,
+      },
+    ]);
+  });
+
+  it('sends both typed and accent-stripped org_names while keeping typed values in applied_filters', async () => {
+    expect(await run({ org_names: ['Université de Montréal'] })).toEqual({
+      applied: { org_names: ['Université de Montréal'], org_match: ['contains'] },
+      criteria: { org_names: ['Université de Montréal', 'Universite de Montreal'] },
+    });
+    const exact = await run({ org_names: ['Université de Montréal'], org_match: 'exact' });
+    expect(exact.applied).toEqual({
+      org_names: ['Université de Montréal'],
+      org_match: ['exact'],
+    });
+    expect(exact.criteria?.org_names_exact_match).toEqual(
+      expect.arrayContaining([
+        'Université de Montréal',
+        'Universite de Montreal',
+        'Universite  de Montreal',
+        'Universite de Montreal ',
+      ]),
+    );
+  });
+
+  it('normalizes spaces in opportunity_numbers, splits space-separated whole numbers, and leaves valid forms unchanged', async () => {
+    nih.projects(projectRows(1));
+    const joined = await settle(
+      searchWith({ opportunity_numbers: ['PAR 21-035', 'PAR - 21 - 035', 'RFA CA 21 001'] }),
+    );
+    expect(nih.requests.at(-1)?.body.criteria).toEqual({
+      opportunity_numbers: ['PAR-21-035', 'RFA-CA-21-001'],
+    });
+    expect(joined.applied).toEqual([
+      { filter: 'opportunity_numbers', values: ['PAR-21-035', 'RFA-CA-21-001'] },
+    ]);
+    expect(joined.codeResolution).toMatchObject([
+      {
+        input: 'opportunity_numbers',
+        value: 'PAR 21-035',
+        sent_as: 'PAR-21-035',
+        status: 'normalized',
+      },
+      {
+        input: 'opportunity_numbers',
+        value: 'PAR - 21 - 035',
+        sent_as: 'PAR-21-035',
+        status: 'normalized',
+      },
+      {
+        input: 'opportunity_numbers',
+        value: 'RFA CA 21 001',
+        sent_as: 'RFA-CA-21-001',
+        status: 'normalized',
+      },
+    ]);
+
+    nih.projects(projectRows(1));
+    const split = await settle(searchWith({ opportunity_numbers: ['PAR-21-035 RFA-CA-21-001'] }));
+    expect(nih.requests.at(-1)?.body.criteria).toEqual({
+      opportunity_numbers: ['PAR-21-035', 'RFA-CA-21-001'],
+    });
+    expect(split.applied).toEqual([
+      { filter: 'opportunity_numbers', values: ['PAR-21-035', 'RFA-CA-21-001'] },
+    ]);
+    expect(split.codeResolution).toMatchObject([
+      {
+        input: 'opportunity_numbers',
+        value: 'PAR-21-035 RFA-CA-21-001',
+        sent_as: 'PAR-21-035',
+        status: 'normalized',
+      },
+      {
+        input: 'opportunity_numbers',
+        value: 'PAR-21-035 RFA-CA-21-001',
+        sent_as: 'RFA-CA-21-001',
+        status: 'normalized',
+      },
+    ]);
+
+    nih.projects(projectRows(1));
+    const unchanged = [
+      'par-21-035',
+      'CA98-013',
+      'PA-20-18',
+      'RFA-CA-21',
+      'PAR-21-*',
+      'RFA-*-21-001',
+    ];
+    const kept = await settle(searchWith({ opportunity_numbers: unchanged }));
+    expect(nih.requests.at(-1)?.body.criteria).toEqual({ opportunity_numbers: unchanged });
+    expect(kept.applied).toEqual([{ filter: 'opportunity_numbers', values: unchanged }]);
+    expect(kept.codeResolution).toEqual([]);
   });
 });
 

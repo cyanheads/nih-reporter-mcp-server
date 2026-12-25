@@ -556,6 +556,115 @@ describe('a name as papers and CVs write it', () => {
       );
     },
   );
+
+  describe('a short all-caps last name beside a given name filed under middle_name', () => {
+    const cijiangHe = person('John', 'He', 7_529_577, { middle: 'Cijiang' });
+    const cijiangAwards = [
+      naming(11_428_811, [cijiangHe], {
+        core_project_num: 'I01BX006837',
+        fiscal_year: 2027,
+        project_num: '5I01BX006837-03',
+      }),
+      naming(
+        11_328_440,
+        [{ ...cijiangHe, is_contact_pi: false }, person('Inga', 'Peter', 7_844_541)],
+        {
+          core_project_num: 'R01DK146762',
+          fiscal_year: 2026,
+          project_num: '1R01DK146762-01',
+        },
+      ),
+    ];
+
+    it.each(['Cijiang HE', 'HE Cijiang'])(
+      'resolves John Cijiang He from "%s" as partial in one name search',
+      async (pi_name) => {
+        serve(nih, { projects: cijiangAwards });
+        const answer = await getPortfolio({ pi_name });
+        expect(answer).toMatchObject({
+          status: 'resolved',
+          resolved_from_name: true,
+          investigator: { profile_id: 7_529_577, name: 'John Cijiang He' },
+          candidates: [{ profile_id: 7_529_577, name: 'John Cijiang He', name_match: 'partial' }],
+        });
+        expect(answer.guidance).toContain('"HE" was read as a name and as initials.');
+        expect(answer.guidance).toContain('This is the only one whose name fits it in part');
+        expect(answer.text).toContain('John Cijiang He');
+        expect(answer.text).toContain('7529577');
+        expect(nameSearches()).toHaveLength(1);
+        expect(nameSearches()[0]?.criteria.pi_names).toEqual([
+          { last_name: 'Cijiang', first_name: 'H' },
+          { last_name: 'HE', first_name: 'Cijiang' },
+          { last_name: 'HE', middle_name: 'Cijiang' },
+        ]);
+      },
+    );
+
+    it('filters out substring noise on the short surname while resolving the middle-name match', async () => {
+      serve(nih, {
+        projects: [
+          naming(11_182_609, [person('Darren', 'Lee', 10_035_233, { middle: 'James' })], {
+            fiscal_year: 2025,
+          }),
+          naming(
+            11_365_209,
+            [
+              person('Nicholas', 'Leeper', 8_833_018, { isContact: false, middle: 'James' }),
+              person('Philip', 'Tsao', 1_912_067, { middle: 'S' }),
+            ],
+            { fiscal_year: 2026 },
+          ),
+        ],
+      });
+      const answer = await getPortfolio({ pi_name: 'James LEE' });
+      expect(answer).toMatchObject({
+        status: 'resolved',
+        rows_matched: 2,
+        investigator: { profile_id: 10_035_233, name: 'Darren James Lee' },
+        candidates: [{ profile_id: 10_035_233, name_match: 'partial' }],
+      });
+      expect(nameSearches()).toHaveLength(1);
+    });
+
+    it('stays ambiguous when a person matching the initials reading also exists', async () => {
+      serve(nih, {
+        projects: [
+          ...cijiangAwards,
+          naming(11_400_001, [person('Henry', 'Cijiang', 7_529_578, { middle: 'E.' })], {
+            fiscal_year: 2026,
+          }),
+        ],
+      });
+      const answer = await getPortfolio({ pi_name: 'Cijiang HE' });
+      expect(answer).toMatchObject({
+        ...NOBODY,
+        status: 'ambiguous',
+        candidate_count: 2,
+      });
+      expect(
+        answer.candidates.map((item) => [item.profile_id, item.name_match]).toSorted(),
+      ).toEqual([
+        [7_529_577, 'partial'],
+        [7_529_578, 'partial'],
+      ]);
+      expect(answer.text).toContain('John Cijiang He');
+      expect(answer.text).toContain('Henry E. Cijiang');
+    });
+
+    it('returns not_found with the initials reading note when nobody matches', async () => {
+      serve(nih, { projects: [] });
+      const answer = await getPortfolio({ pi_name: 'Cijiang HE' });
+      expect(answer).toMatchObject({
+        ...NOBODY,
+        status: 'not_found',
+        candidate_count: 0,
+        rows_matched: 0,
+      });
+      expect(answer.guidance).toContain('"HE" was read as a name and as initials.');
+      expect(answer.guidance).toContain(NOT_FOUND);
+      expect(answer.text).toContain(NOT_FOUND);
+    });
+  });
 });
 
 describe('a name is ambiguous', () => {
@@ -953,4 +1062,15 @@ describe('input', () => {
     expect(data.reason).toBe('invalid_name');
     expect(nih.requests).toHaveLength(0);
   });
+
+  it.each(['*', '-', '.', '---'])(
+    'refuses punctuation-only org_name "%s" with invalid_filter',
+    async (org_name) => {
+      const { data, text } = await failureOf(TOOLS.portfolio, { pi_name: 'Tolliver', org_name });
+      expect(data.reason).toBe('invalid_filter');
+      expect(data.recovery?.hint).toContain('nihreporter_get_pi_portfolio');
+      expect(text).toContain('nihreporter_get_pi_portfolio');
+      expect(nih.requests).toHaveLength(0);
+    },
+  );
 });

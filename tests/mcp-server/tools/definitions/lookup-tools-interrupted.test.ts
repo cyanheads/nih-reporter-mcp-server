@@ -71,9 +71,10 @@ const LOOKUPS = {
       }),
     asks: ['projects 0', 'projects 500', 'projects 1000', 'projects 0', 'publications 0'],
     whole: {
+      history_total: 1001,
       totals: { award_years: 1001, total_award_amount: 1_001_000 },
       publications: { total_links: 1, pmids: [36_000_001] },
-      truncated: false,
+      truncated: true,
     },
   },
   'the articles of two grants': {

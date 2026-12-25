@@ -622,6 +622,36 @@ describe('a contract', () => {
     expect(projects[0]?.core_project_num).toBeNull();
     expect(notice).toContain('"10600020" is the same project as');
   });
+
+  it('resolves a 5-digit N contract base to its 6-digit zero-filled core and skips non-N base contracts with guidance', async () => {
+    serve(nih, { links: linksOf('N01HC095160', 3) });
+    const { notice, projects } = await getLinks({
+      projects: ['N01HC95160', 'N01HC095160', 'HHSN272201400008C'],
+    });
+    expect(projects).toEqual([
+      {
+        input: 'N01HC95160',
+        core_project_num: 'N01HC095160',
+        total_links: 3,
+        reachable_links: 3,
+        pmids: [30_000_003, 30_000_002, 30_000_001],
+        next_offset: null,
+        guidance: null,
+      },
+      {
+        input: 'HHSN272201400008C',
+        core_project_num: null,
+        total_links: null,
+        reachable_links: null,
+        pmids: [],
+        next_offset: null,
+        guidance:
+          'RePORTER files article links by core project number, which only a grant has to itself, so none are listed for 272201400008C.',
+      },
+    ]);
+    expect(notice).toContain('"N01HC095160" is the same project as "N01HC95160"');
+    expect(coresAsked()).toEqual([['N01HC095160']]);
+  });
 });
 
 describe('input', () => {

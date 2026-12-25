@@ -42,13 +42,14 @@ type Output = z.output<Tool['output']> & {
 const CODE_TOPICS = [
   { topic: 'ics', total: 54 },
   { topic: 'agencies', total: 8 },
-  { topic: 'activity_codes', total: 299 },
+  { topic: 'activity_codes', total: 395 },
   { topic: 'award_types', total: 11 },
   { topic: 'funding_mechanisms', total: 12 },
   { topic: 'spending_categories', total: 349 },
   { topic: 'organization_types', total: 80 },
   { topic: 'departments', total: 46 },
   { topic: 'states', total: 56 },
+  { topic: 'countries', total: 201 },
 ] as const;
 const TEXT_TOPICS = ['text_search', 'identifiers', 'amounts', 'limits'] as const;
 
@@ -173,7 +174,9 @@ describe.each(CODE_TOPICS)('$topic', ({ topic, total }) => {
 
   it('lists only codes that the filter of the same name takes without a lookup', async () => {
     const codes = codesOf(await look({ topic, limit: 500 }));
-    const filter = { ics: 'agencies', states: 'org_states' }[topic as string] ?? topic;
+    const filter =
+      { ics: 'agencies', states: 'org_states', countries: 'org_countries' }[topic as string] ??
+      topic;
     const { codeResolution, filters } = await resolveCodes(
       { ...NO_FILTERS, [filter]: codes },
       openCall(),
@@ -201,9 +204,16 @@ describe('details', () => {
 
   it('carry the category of an activity code, or say it is not on the published list', async () => {
     expect(await detailsOf({ topic: 'activity_codes' }, 'R01')).toBe('Research and Development');
-    expect(await detailsOf({ topic: 'activity_codes' }, 'N01')).toMatch(
-      /seen on awards, not on NIH's published list/i,
-    );
+    for (const unlisted of ['N01', 'ZIA', 'Z01', 'Y01', 'OT3', 'IS1']) {
+      expect(await detailsOf({ topic: 'activity_codes' }, unlisted)).toMatch(
+        /seen on awards, not on NIH's published list/i,
+      );
+    }
+  });
+
+  it('explain the South Korea spelling split under countries', async () => {
+    expect(await detailsOf({ topic: 'countries' }, 'SOUTH KOREA')).toMatch(/KOREA REP OF/);
+    expect(await detailsOf({ topic: 'countries' }, 'KOREA REP OF')).toMatch(/SOUTH KOREA/);
   });
 
   it('say that every year of an intramural project is of the type for new awards', async () => {
@@ -264,6 +274,21 @@ describe('the filter', () => {
       input: { topic: 'states', filter: 'NM mexico' },
       codes: ['NM'],
     },
+    {
+      name: 'a country by common name or accent',
+      input: { topic: 'countries', filter: "Côte d'Ivoire" },
+      codes: ["COTE D'IVOIRE"],
+    },
+    {
+      name: 'a country by ISO code',
+      input: { topic: 'countries', filter: 'TZA' },
+      codes: ['TANZANIA U REP'],
+    },
+    {
+      name: 'a country by full name matching an NIH truncation',
+      input: { topic: 'countries', filter: 'Trinidad and Tobago' },
+      codes: ['TRINIDAD/TOBA'],
+    },
   ])('finds entries by $name', async ({ codes, input }) => {
     const { data, text } = await look(input);
     expect(data.entries.map(({ code }) => code)).toEqual(codes);
@@ -323,8 +348,8 @@ describe('paging', () => {
       offset = page.data.next_offset;
       offsets.push(offset);
     }
-    expect(offsets).toEqual([100, 200, null]);
-    expect(new Set(walked).size).toBe(299);
+    expect(offsets).toEqual([100, 200, 300, null]);
+    expect(new Set(walked).size).toBe(395);
     expect(walked).toEqual(codesOf(await look({ topic: 'activity_codes', limit: 500 })));
   });
 
@@ -403,6 +428,7 @@ describe('text topics', () => {
     expect(kindOf('Core project number')).toBe('grant');
     expect(kindOf('Award number')).toBe('grant');
     expect(kindOf('appl_id')).toBe('appl_id');
+    expect(kindOf('Base contract number')).toBe('contract');
     expect(kindOf('Contract number')).toBe('other');
   });
 
@@ -431,6 +457,21 @@ describe('text topics', () => {
     const [apostrophes = ''] = data.text?.match(/^- \*\*Apostrophes:\*\* .*$/m) ?? [];
     expect(apostrophes).toContain('straight and curly');
     expect(apostrophes).toContain("`(Parkinson's OR Parkinson)`");
+  });
+
+  it('say that there are no wildcards, leading minus or bang do not exclude, and singular and plural differ', async () => {
+    const { data } = await look({ topic: 'text_search' });
+    expect(data.text).toMatch(/wildcard/i);
+    expect(data.text).toContain('`-`');
+    expect(data.text).toContain('`!`');
+    expect(data.text).toMatch(/singular and plural/i);
+  });
+
+  it('explain award_amount_spread and quartile guidance in amounts', async () => {
+    const { data } = await look({ topic: 'amounts' });
+    expect(data.text).toContain('`award_amount_spread`');
+    expect(data.text).toContain('`quantile_cont`');
+    expect(data.text).toContain('`p25`');
   });
 
   it('send a group of investigators to the tool that counts a shared award once', async () => {
@@ -464,6 +505,19 @@ describe('text topics', () => {
       '`budget_start` to `budget_end`',
       'before FY2010',
       '`multiyear_award_amount`',
+    ]) {
+      expect(rule).toContain(part);
+    }
+  });
+
+  it('explain that RePORTER carries no mark for terminated or shortened awards', async () => {
+    const { data } = await look({ topic: 'amounts' });
+    const [rule = ''] = data.text?.match(/^- \*\*Terminated or shortened awards:\*\* .*$/m) ?? [];
+    for (const part of [
+      'carries no mark',
+      '`project_end`',
+      'transfer to another institution',
+      '`award_amount`',
     ]) {
       expect(rule).toContain(part);
     }

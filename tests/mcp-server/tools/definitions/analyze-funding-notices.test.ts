@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fundedRow, fundedRows, subprojectRow } from '../../../fixtures/funded-rows.js';
-import { organization } from '../../../fixtures/lookup-rows.js';
+import { contractYear, organization } from '../../../fixtures/lookup-rows.js';
 import type { SourceProject } from '../../../fixtures/source-rows.js';
 import { spendCall, stopClock, useCanvas } from '../../../helpers/canvas.js';
 import { pageOf, useFakeNih } from '../../../helpers/fake-nih.js';
@@ -290,6 +290,70 @@ describe('a name given only in the possessive', () => {
   });
 });
 
+describe('text with exclusion signs or wildcards', () => {
+  it('emits exclusion and wildcard notices on complete cohorts without refusing', async () => {
+    nih.projects([fundedRow(1001, 10)]);
+    const excl = await analyze({ text: 'cancer -breast' });
+    expect(excl.notice).toContain('NOT');
+    expect(excl.notice).toContain('text_operator "advanced"');
+    expect(excl.text).toContain('text_operator "advanced"');
+
+    const wild = await analyze({ text: 'immunotherap*' });
+    expect(wild.notice).toMatch(/wildcard/i);
+    expect(wild.notice).toContain('OR');
+
+    const both = await analyze({ text: 'immunotherap* -breast' });
+    expect(both.notice).toContain('NOT');
+    expect(both.notice).toMatch(/wildcard/i);
+  });
+
+  it('emits exclusion and wildcard notices before the cohort is complete', async () => {
+    stopClock();
+    nih.projects((request) => {
+      spendCall();
+      return pageOf(fundedRows(1001, 600, 10), request);
+    });
+    const answer = await analyze({ text: "Parkinson's immunotherap* -breast" });
+    expect(answer.cohort.complete).toBe(false);
+    expect(answer.notice).toContain("Parkinson's");
+    expect(answer.notice).toContain('NOT');
+    expect(answer.notice).toMatch(/wildcard/i);
+  });
+
+  it.each(['What drives metastasis?', 'HLA-A*02:01', '(-)-epigallocatechin', 'COVID-19'])(
+    'is silent for %j',
+    async (text) => {
+      nih.projects([fundedRow(1001, 10)]);
+      expect((await analyze({ text })).notice).toBeUndefined();
+    },
+  );
+});
+
+describe('an opportunity number that matches several or only as a partial/wildcard', () => {
+  it('names matched opportunity numbers with counts and caps at 10 with group_by pointer', async () => {
+    const numbers = Array.from({ length: 12 }, (_, i) => `PA-20-18${i}`);
+    nih.projects(
+      numbers.map((opportunity_number, i) => fundedRow(1001 + i, 10, { opportunity_number })),
+    );
+    const answer = await analyze({ opportunity_numbers: ['PA-20-18'] });
+    expect(answer.unmatched_values).toEqual([]);
+    expect(answer.notice).toContain('"PA-20-18" matches 12 opportunity numbers:');
+    expect(answer.notice).toContain('and 2 more.');
+    expect(answer.notice).toContain('group_by "opportunity_number" lists them all.');
+  });
+
+  it('emits a notice when a substring matches a single opportunity number and none for exact match', async () => {
+    nih.projects([fundedRow(1001, 10, { opportunity_number: 'PAR-21-035' })]);
+    const partial = await analyze({ opportunity_numbers: ['AR-21-035'] });
+    expect(partial.unmatched_values).toEqual([]);
+    expect(partial.notice).toContain('"AR-21-035" matches PAR-21-035 (1 award-year).');
+
+    const exact = await analyze({ opportunity_numbers: ['par-21-035'] });
+    expect(exact.unmatched_values).toEqual([]);
+    expect(exact.notice).toBeUndefined();
+  });
+});
+
 describe('an organization name that finds several organizations', () => {
   /** `counts` award-years of $10 for each name, each organization with an id of its own. */
   const filedUnder = (counts: Record<string, number>): SourceProject[] =>
@@ -559,5 +623,60 @@ describe('codes that were rewritten', () => {
     ]);
     expect(answer.cohort.filters).toContainEqual({ filter: 'agencies', values: ['NCI'] });
     expect(answer.text).toContain('agencies: "CA" sent as "NCI" (normalized)');
+  });
+});
+
+describe('base contract numbers in project_nums', () => {
+  it('totals all award-years under one base contract as projects: 1 and expands 5-digit N contracts', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(1001, 'HHSN263201200031I-01', 2013, { award_amount: 100_000 }),
+        contractYear(1002, '263201200031I-0-27100001-1', 2017, { award_amount: 250_000 }),
+        contractYear(1003, 'N01HC95160-16-0-0', 2007, {
+          award_amount: 50_000,
+          core_project_num: 'N01HC95160-',
+        }),
+        contractYear(1004, 'N01HC95160-27-0-1', 2015, {
+          award_amount: 75_000,
+          core_project_num: 'N01HC95160-',
+        }),
+      ],
+    });
+    const answer = await analyze({ project_nums: ['HHSN263201200031I', 'N01HC95160'] });
+    expect(answer.totals).toMatchObject({
+      award_years: 4,
+      projects: 2,
+      total_award_amount: 475_000,
+    });
+    expect(answer.unmatched_values).toEqual([]);
+    expect(answer.notice).toBeUndefined();
+    expect(answer.code_resolution).toHaveLength(2);
+    expect(answer.award_years.map(({ project_key }) => project_key).toSorted()).toEqual([
+      '263201200031I',
+      '263201200031I',
+      'N01HC95160',
+      'N01HC95160',
+    ]);
+  });
+
+  it('keeps off-family substring hits in totals and staged rows while emitting a notice', async () => {
+    serve(nih, {
+      projects: [
+        contractYear(1010, 'GS-10F-0050L/HHSP233201500115G', 2018, { award_amount: 80_000 }),
+      ],
+    });
+    const answer = await analyze({ project_nums: ['HHSP233201500115G'], fact_limit: 0 });
+    expect(answer.cohort).toMatchObject({ complete: true, matched_rows: 1, read_rows: 1 });
+    expect(answer.staged).toMatchObject({ rows: 1 });
+    expect(answer.totals).toMatchObject({
+      award_years: 1,
+      projects: 1,
+      total_award_amount: 80_000,
+    });
+    expect(answer.unmatched_values).toEqual([
+      { filter: 'project_nums', value: 'HHSP233201500115G' },
+    ]);
+    expect(answer.notice).toContain('RePORTER matches project_nums as substrings');
+    expect(answer.notice).toContain('"GS-10F-0050L/HHSP233201500115G"');
   });
 });

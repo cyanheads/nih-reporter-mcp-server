@@ -3,10 +3,13 @@
  * @module services/investigators/portfolio
  */
 
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import {
   type InvestigatorName,
   parseInvestigatorName,
 } from '@/mcp-server/tools/investigator-name.js';
+import { hasFilterText } from '@/mcp-server/tools/opportunity-numbers.js';
+import { expandOrgNames } from '@/mcp-server/tools/organization-names.js';
 import { parseProjectId } from '@/mcp-server/tools/project-id.js';
 import {
   aggregateAwards,
@@ -191,15 +194,21 @@ function settle(
 /**
  * Finds the people a name can mean, and the one it does mean when nobody else fits as well.
  *
- * @throws {McpError} `invalid_name`, or whatever the service throws for a page.
+ * @throws {McpError} `invalid_name`, `invalid_filter`, or whatever the service throws for a page.
  */
 export async function searchName(query: NameQuery, call: CallBudget): Promise<NameSearch> {
   const { fiscalYears, orgName } = query;
   const name = parseInvestigatorName(query.name);
+  if (orgName !== undefined && !hasFilterText(orgName)) {
+    throw validationError(
+      `org_name "${orgName}" holds no letter or digit, so it cannot narrow the search to an organization.`,
+      { reason: 'invalid_filter', input: 'org_name', rejected: [orgName] },
+    );
+  }
   const { complete, rows, total } = await readAwards(
     {
       pi_names: name.criteria,
-      ...(orgName && { org_names: [orgName] }),
+      ...(orgName && { org_names: expandOrgNames([orgName]) }),
       ...(fiscalYears && { fiscal_years: fiscalYears }),
     },
     NAME_FIELDS,
@@ -293,7 +302,9 @@ async function countLinks(
   const cores = new Set(
     awards.flatMap(({ award }) => {
       const id = parseProjectId(award.project_key);
-      return id?.kind === 'grant' ? id.core : [];
+      if (id?.kind === 'grant') return id.core;
+      if (id?.kind === 'contract' && id.zeroFilledCore) return id.zeroFilledCore;
+      return [];
     }),
   );
   if (cores.size === 0) return null;

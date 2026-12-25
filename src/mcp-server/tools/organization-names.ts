@@ -9,9 +9,29 @@ import type { ProjectFilters } from './project-filters.js';
 /** Longer than any name on file. The longest of 2,436 has 87 characters. */
 const MAX_NAME_LENGTH = 120;
 
-/** A name as the server compares it: in capitals, each run of spaces as one. */
+/**
+ * Strips combining diacritics via NFD in linear time: dropping any combining marks already present prevents
+ * `.normalize('NFD')` from sorting a long run of marks on one base character.
+ */
+export function stripAccents(text: string): string {
+  return text
+    .replace(/\p{M}+/gu, '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '');
+}
+
+/** A name as the server compares it: in capitals, accents stripped, each run of spaces as one. */
 function fold(name: string): string {
-  return name.replace(/\s+/g, ' ').trim().toUpperCase();
+  return stripAccents(name).replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+/**
+ * Sends each organization name both as typed and with NFD accents stripped (deduplicated). RePORTER's
+ * `org_names` (`contains`) does not fold accents and award rows store ASCII spellings, so an accented query
+ * alone misses every award.
+ */
+export function expandOrgNames(values: readonly string[]): string[] {
+  return [...new Set(values.flatMap((value) => [value, stripAccents(value)]))];
 }
 
 /**

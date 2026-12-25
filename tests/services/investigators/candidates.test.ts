@@ -7,10 +7,14 @@
 import { describe, expect, it } from 'vitest';
 import { parseInvestigatorName } from '@/mcp-server/tools/investigator-name.js';
 import { describeInvestigator, tallyCandidates } from '@/services/investigators/candidates.js';
+import { searchName } from '@/services/investigators/portfolio.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { organization, person } from '../../fixtures/lookup-rows.js';
-import type { SourcePerson } from '../../fixtures/source-rows.js';
+import { projectRows, type SourcePerson } from '../../fixtures/source-rows.js';
 import { upstreamRow } from '../../helpers/award-rows.js';
+import { openCall } from '../../helpers/calls.js';
+import { settle, useFakeClock } from '../../helpers/fake-clock.js';
+import { useFakeNih } from '../../helpers/fake-nih.js';
 
 let nextApplId = 12_000_001;
 
@@ -267,5 +271,49 @@ describe('a person', () => {
       organizations_as_contact: true,
       last_fiscal_year: 2024,
     });
+  });
+});
+
+describe('searchName org_name', () => {
+  useFakeClock();
+  const nih = useFakeNih();
+
+  it('sends an ASCII org_name as given', async () => {
+    nih.projects(
+      projectRows(1, () => ({
+        fiscal_year: 2024,
+        organization: organization('WESTERMOOR COLLEGE', '1'),
+        principal_investigators: [wren],
+      })),
+    );
+    const found = await settle(
+      searchName(
+        { name: 'Tolliver, Wren', orgName: 'WESTERMOOR', fiscalYears: [2024] },
+        openCall(),
+      ),
+    );
+    expect(found.only?.profile_id).toBe(701);
+    expect(nih.requests[0]?.body.criteria.org_names).toEqual(['WESTERMOOR']);
+  });
+
+  it('sends both typed and accent-stripped forms for an accented org_name', async () => {
+    nih.projects(
+      projectRows(1, () => ({
+        fiscal_year: 2024,
+        organization: organization('UNIVERSITE DE MONTREAL', '1'),
+        principal_investigators: [wren],
+      })),
+    );
+    const found = await settle(
+      searchName(
+        { name: 'Tolliver, Wren', orgName: 'Université de Montréal', fiscalYears: [2024] },
+        openCall(),
+      ),
+    );
+    expect(found.only?.profile_id).toBe(701);
+    expect(nih.requests[0]?.body.criteria.org_names).toEqual([
+      'Université de Montréal',
+      'Universite de Montreal',
+    ]);
   });
 });

@@ -52,7 +52,7 @@ These hold across every tool. The tool sections refer to them by name.
 | Term | Meaning |
 |:-----|:--------|
 | Award-year | One upstream row, keyed by `appl_id`. `appl_id` is unique: 12,500 sampled rows held no repeat. |
-| Project key | The core project number when it has the grant shape `^[A-Z][A-Z0-9]{2}[A-Z]{2}\d{6}$`, otherwise the full `project_num`. Contract "core" numbers are not project ids: `HHSP2332015` covers 77 rows from unrelated contracts. About 1% of rows have a non-grant number. |
+| Project key | The core project number when it has the grant shape `^[A-Z][A-Z0-9]{2}[A-Z]{2}\d{6}$`, otherwise the normalized base contract number from `contractBaseOf(project_num)` for the three recognized base contract shapes (Shape 1: `(HHSN\|HHSP)?\d{12}[A-Z]` with `HHSN` stripped; Shape 2: `75N\d{5}[A-Z]\d{5}`; Shape 3: 5-digit `N\d{2}[A-Z]{2}\d{5}`), otherwise the full `project_num` (or `appl_id` when neither is recorded). Contract "core" numbers are not project ids: `HHSP2332015` covers 77 rows from unrelated contracts. About 1% of rows have a non-grant number. |
 | Parent award | The row of a multi-project center that has no `subproject_id`. |
 | Subproject | A row with `subproject_id` set. It repeats its parent's `project_num` and `fiscal_year`, and the parent's amount covers it. |
 
@@ -81,6 +81,7 @@ One pure function, `aggregateAwards(rows, dimensions)`, implements these rules f
 | `total_award_amount` | Sum of the non-null `award_amount` values (NIH's total for one fiscal year, which `direct_cost` plus `indirect_cost` often doesn't equal). `null`, never 0, when no row has an amount. |
 | `award_years_without_amount` | Rows with a null amount. Always reported beside the sum. |
 | `median_award_amount` | Median of the non-null amounts per award-year, not per project. An even count takes the mean of the middle two. Always computed over the full row set, never from other medians. |
+| `award_amount_spread` | `{ min, p25, p75, max }` of the non-null amounts per award-year (R type 7 linear interpolation, matching DuckDB `quantile_cont`), or `null` when no row has an amount. Always computed over the full row set. |
 | `multiyear_award_years` | Counted rows with `is_multiyear: true`, each by its own flag, supplements and stand-in subprojects included. `null`, never 0, when no counted row is flagged either way, the empty set included: 0 would claim there are none. |
 | `multiyear_award_amount` | Sum of the non-null amounts over those rows, `null` when none of them has one. It is part of `total_award_amount`, and by `funding_ic` it is that funder's part, so groups add up to the total's figure. |
 | `multiyear_unknown_award_years` | Counted rows with `is_multiyear: null`. Totals only, not breakdown groups. |
@@ -100,7 +101,7 @@ Amounts are nominal dollars as published. Two amounts to know about: HRSA, SAMHS
 
 ### Codes this server doesn't recognize
 
-RePORTER drops an unknown value without a word: `agencies: ["NCI","ZZZ"]` answers as NCI alone. But no table is complete either: 41 activity codes seen on live rows are missing from NIH's official list. So the server neither refuses an unlisted code nor passes it on in silence. It asks.
+RePORTER drops an unknown value without a word: `agencies: ["NCI","ZZZ"]` answers as NCI alone. But no table is complete either: 137 activity codes seen on live rows are missing from NIH's official list. So the server neither refuses an unlisted code nor passes it on in silence. It asks.
 
 1. **Normalize** what has exactly one reading (the table below).
 2. **In the bundled table:** send it.
@@ -108,7 +109,7 @@ RePORTER drops an unknown value without a word: `agencies: ["NCI","ZZZ"]` answer
    - One or more rows: the code is real. Use it, and report it in `code_resolution` as `unlisted_confirmed`.
    - Zero rows in any year, or a 400: fail with `unknown_code`, listing the rejected values and up to five suggestions each. For a study section the message says to copy the code from `study_section` on a search row.
 
-The check is cached like any other request. A call may carry at most five unlisted values, since each costs a paced request. Grant numbers without an activity code are looked up too and don't count toward the five (see Shared cohort filters). Every value that was rewritten or checked appears in `code_resolution: [{ input, value, sent_as, status, note }]`, so nothing changes without the caller seeing it. `status` is `unlisted_confirmed` for a value in no table that RePORTER was found to hold awards under, and `normalized` for one that was only rewritten or is a grant number with no grant on record. Suggestions are table entries that share the value's first two characters or whose name contains it: names that contain it first, then the longest shared start, then the nearest length, then table order.
+The check is cached like any other request. A call may carry at most five unlisted values, since each costs a paced request. Grant numbers without an activity code are looked up too and don't count toward the five (see Shared cohort filters). Every value that was rewritten or checked appears in `code_resolution: [{ input, value, sent_as, status, note }]`, so nothing changes without the caller seeing it. `status` is `unlisted_confirmed` for a value in no table that RePORTER was found to hold awards under, and `normalized` for a value that was rewritten, a companion code added alongside it (such as `KOREA REP OF` or a 5-digit `N` contract's 6-digit zero-filled core), a normalized opportunity number, or a grant number with no grant on record. Suggestions are table entries that share the value's first two characters or whose name contains it: names that contain it first, then the longest shared start, then the nearest length, then table order.
 
 | Input | Normalized | Refused as `ambiguous_code` |
 |:------|:-----------|:----------------------------|
@@ -120,25 +121,28 @@ The check is cached like any other request. A call may carry at most five unlist
 | `organization_types` | Code or name, any case and spacing, sent as the source spells it. `10` covers all higher education | |
 | `departments` | Any case | |
 | `org_states` | Two letters upper-cased (the source is case-sensitive here); full US state name → code | |
+| `org_countries` | Common names, ISO alpha-2/3 codes, accents, and official/former names → RePORTER's uppercase spelling, including NIH's ≤14-char spellings (`TANZANIA U REP`, `CONGO DEM REP`, `DOMINICAN REP`, `BURKINA`, `ST LUCIA`, `TRINIDAD/TOBA`, `PAPUA N GUINEA`, `FED MICRONESIA`, `ST KITTS/NEVIS`). South Korea expands to `SOUTH KOREA` + `KOREA REP OF`; explicit `KOREA REP OF`, `CONGO`, `NIGER`, and zero-award ISO countries stay unchanged | |
 | `study_sections` | Upper-cased; a name with a bracketed code at its end → the letters and digits that code starts with (`[CIDH]` → `CIDH`, `[ZRG1-EMNR-W(10)B]` → `ZRG1`, true of all 1,583 rows checked); a panel number without a bracket → the same start (`ZCA1-SRB-K(O2)` → `ZCA1`) | |
 
-`spending_categories` ids above 32,767 and names not in the table fail as `unknown_code` without a request, because the source takes only 16-bit ids. Id 98 is retired; the error suggests 5680, which now carries the same name.
+`spending_categories` ids above 32,767 and names not in the table fail as `unknown_code` without a request, because the source takes only 16-bit ids. Id 98 is retired; the error suggests 5680, which now carries the same name. In `org_countries`, UK constituent nations (`England`, `Scotland`, `Wales`, `Northern Ireland`, `N Ireland`) fail as `unknown_code` without a request with `UNITED KINGDOM` suggested, and US territories (`AS`, `GU`, `MP`, `PR`, `VI`) fail as `unknown_code` without a request pointing to `org_states` (topic `states`).
 
 ### Names and numbers that match nothing
 
-`org_names`, `org_countries`, `opportunity_numbers`, `project_nums`, and `pi_profile_ids` have no table to check against, and the source drops a value that matches nothing. `OREGON HEALTH AND SCIENCE UNIVERSITY` finds no rows, because the name on file has `&`, so a four-school comparison would total three schools and look complete.
+`org_names`, `opportunity_numbers`, `project_nums`, and `pi_profile_ids` have no table to check against, and the source drops a value that matches nothing. `OREGON HEALTH AND SCIENCE UNIVERSITY` finds no rows, because the name on file has `&`, so a four-school comparison would total three schools and look complete.
 
 Once every row of a set has been read, each value of these filters that no row carries goes into `unmatched_values: [{ filter, value }]` with a notice. An analysis checks when the cohort is complete, and a search checks when its first page holds the whole set. Until then the field is null when any of these filters is set, since an empty list would say that every value was found. An analysis with `pi_profile_ids` also has to have read every row in that call: a canvas keeps no investigators, so a cohort answered or resumed from one leaves every value unchecked, organizations too. A resumed cohort that starts over is checked. Matching follows the source:
 
 | Filter | A row matches when |
 |:-------|:-------------------|
-| `org_names`, `contains` | Every word of the value starts a word of the name, in any order. Words are split at spaces only, so punctuation counts. `COLORAD` matches `UNIVERSITY OF COLORADO DENVER` and `ST JUDE` matches `ST. JUDE CHILDREN'S…`; `OLORADO`, and `SINGER` for `ALLEGHENY-SINGER`, don't |
-| `org_names`, `exact` | Equal, ignoring case, with repeated spaces counted as one |
-| `org_countries`; `opportunity_numbers` | Equal, ignoring case |
-| `project_nums` | `core_project_num`, or what follows its activity code, equals the number |
+| `org_names`, `contains` | Every word of the value starts a word of the name, in any order, ignoring case and NFD accents. Words are split at spaces only, so punctuation counts. `COLORAD` matches `UNIVERSITY OF COLORADO DENVER` and `ST JUDE` matches `ST. JUDE CHILDREN'S…`; `OLORADO`, and `SINGER` for `ALLEGHENY-SINGER`, don't |
+| `org_names`, `exact` | Equal, ignoring case and NFD accents, with repeated spaces counted as one |
+| `opportunity_numbers` | Case-insensitive substring match with `*` wildcards (linear-time `opportunityMatches` scan) |
+| `project_nums` | `core_project_num`, what follows its activity code, or `contractBaseOf(project_num)` equals the number; a 5-digit `N` base and its paired 6-digit zero-filled companion are checked as one unit on the base entry |
 | `pi_profile_ids` | An investigator on the row has the id |
 
 **One name, several organizations.** `org_names` with `contains` can find several organizations, and a total adds them together: `Washington University` also finds the University of Washington. Search and analysis say which names each value found (`sharedNames`). The advice is to send full names with `org_match: "exact"`. Names are counted, not ids: `exact` acts on names, and no filter tells two ids under one name apart. The notice states what matched and never calls it wrong, since the caller can have meant all of them.
+
+**One value, several or partial opportunity numbers.** Because RePORTER matches `opportunity_numbers` as substrings with `*` wildcards, search and analysis emit `sharedOpportunitiesNotice` whenever a value matches more than one distinct opportunity number or matches a single number only as a substring or wildcard (an exact case-insensitive single match gets no notice). Up to 10 matched numbers are named (most award-years first, then by number, with any remainder counted); on a partial search page the sentence opens `"On this page alone,"` without counts. The closing advice is to send full opportunity numbers to narrow the set.
 
 ### Active awards
 
@@ -181,7 +185,7 @@ A list that can be cut says so at the output root, which `lint:mcp` also require
 
 ### Both surfaces
 
-`format()` renders every field that `structuredContent` carries. A null in an award renders as "not reported". A null that says something wasn't done or isn't there renders as that ("none", "not checked", "no name search"), and so do a blank in a bundled table and a group with no label. A null in a SQL result reads `NULL`. Upstream strings go through `escapeMarkdownInline()`, URLs through `markdownLink()`, and abstracts and relevance statements through a block quote with each line escaped.
+`format()` renders every field that `structuredContent` carries. A null in an award renders as "not reported". A null that says something wasn't done or isn't there renders as that ("none", "not checked", "no name search"), and so do a blank in a bundled table and a group with no label. A null in a SQL result reads `NULL`. Two tools deduplicate repetitive empty blocks in `content[]` without dropping any data: search lists unrequested optional fields once in `fields_not_requested` and omits them per row when null, and publication links lists confirmed-unlinked PMIDs once in `Unlinked PMIDs` instead of repeating empty sections. `is_active` renders as `Budget period active`. Upstream strings go through `escapeMarkdownInline()`, URLs through `markdownLink()`, and abstracts and relevance statements through a block quote with each line escaped.
 
 ---
 
@@ -195,7 +199,7 @@ Blank optional strings count as unset everywhere. Every text input is composed (
 
 | Param | Type | Sent as | Notes |
 |:------|:-----|:--------|:------|
-| `text` | string? | `advanced_text_search.search_text` | Rewritten before it is sent. See Search text. Accents and a final `'s` have to match |
+| `text` | string? | `advanced_text_search.search_text` | Rewritten before it is sent. See Search text. Singular/plural, accents, and a final `'s` have to match; no `*`/`?` wildcards; leading `-`/`!` don't exclude |
 | `text_operator` | `and` \| `or` \| `advanced`, default `and` | `.operator` | `advanced` takes AND, OR, NOT and parentheses, with AND between words side by side |
 | `text_fields` | array of `title`, `abstract`, `terms`; default all | `.search_field` | Mapped to `projecttitle,abstracttext,terms`. The source judges each by itself: all the words have to meet in one of them, and NOT rules a word out of that one only |
 | `fiscal_years` | int[] ≤ 50, each ≥ 1985 | `fiscal_years` | Rows start at FY1985. FY N runs Oct 1 (N−1) to Sep 30 |
@@ -208,15 +212,15 @@ Blank optional strings count as unset everywhere. Every text input is composed (
 | `spending_categories` | string[] ≤ 25 | `spending_categories.values` | Matches any |
 | `match_all_categories` | boolean, default false | `spending_categories.match_all` | |
 | `study_sections` | string[] ≤ 5 | `full_study_sections: [{ srg_code }]` | `CIDH`. Special emphasis panels share a code per institute: `ZRG1` is all of CSR's |
-| `project_nums` | string[] ≤ 50 | `project_nums` | Grants only, in any grant form `parseProjectId` reads. Sent as core numbers, so an award number widens to its whole grant, reported in `code_resolution`. See Grant numbers without an activity code |
+| `project_nums` | string[] ≤ 50 | `project_nums` | Grants and base contract numbers (three shapes) that `parseProjectId` reads; full contract modifications and non-family numbers fail as `invalid_identifier`. Grants go as core numbers (widening an award number to its whole grant), Shape 1 `HHSN` prefixes are stripped, and bare 5-digit `N` contracts expand to both their 5-digit base and 6-digit zero-filled core, all reported in `code_resolution`. Off-family substring hits on base contracts are kept intact and noted (`offFamilyProjectNumsNotice`). See Grant numbers without an activity code |
 | `pi_profile_ids` | int[] ≤ 50, each 1 to 2,147,483,647 | `pi_profile_ids` | Matches awards that name any of them. Amounts are whole awards, since RePORTER publishes no share per person |
-| `org_names` | string[] ≤ 25 | `org_names` | RePORTER's name for the organization, which can differ from the one the organization uses |
-| `org_match` | `contains` (default) \| `exact` | `exact` uses `org_names_exact_match` | Both ignore case. `contains` is by whole or leading parts of words, in any order. See Exact organization names |
+| `org_names` | string[] ≤ 25 | `org_names` | RePORTER's name for the organization, which can differ from the one the organization uses. Each entry needs at least one letter or digit (`invalid_filter`). Sent both as typed and with NFD accents stripped (`expandOrgNames`) |
+| `org_match` | `contains` (default) \| `exact` | `exact` uses `org_names_exact_match` | Both ignore case and fold NFD accents. `contains` is by whole or leading parts of words, in any order. See Exact organization names |
 | `org_states` | string[] ≤ 60 | `org_states` | |
-| `org_countries` | string[] ≤ 25 | `org_countries` | Upper-cased, spelled out: `UNITED STATES` |
+| `org_countries` | string[] ≤ 25 | `org_countries` | Common names, ISO alpha-2/3 codes, accents, and NIH ≤14-char spellings normalized via `countries.ts`; South Korea expands to `SOUTH KOREA` + `KOREA REP OF`; UK constituent nations refused with `UNITED KINGDOM` suggested; US territories refused pointing to `org_states` |
 | `organization_types` | string[] ≤ 25 | `organization_type` | |
 | `departments` | string[] ≤ 25 | `dept_types` | Medical-school departments only |
-| `opportunity_numbers` | string[] ≤ 25 | `opportunity_numbers` | |
+| `opportunity_numbers` | string[] ≤ 25 | `opportunity_numbers` | Matched as case-insensitive substrings with `*` wildcards. Space-separated whole numbers are split; spaces inside one number are joined with hyphens (reported in `code_resolution`). Each entry needs at least one letter or digit (`invalid_filter`) |
 | `award_amount_min`, `award_amount_max` | int? 0–2,147,483,647 | `award_amount_range` | **Always send both bounds**, 0 and 2,147,483,647 when not given: with one alone the source returns the unfiltered set. Drops rows with no amount. Applies to each row, subprojects included |
 | `date_filters` | `{ field, from?, to? }[]` ≤ 4 | matching range criterion | `field`: `project_start`, `project_end`, `award_notice`, `date_added`, each at most once. Send `""` for an open end |
 
@@ -234,7 +238,7 @@ A number that was filled to six digits or had a letter corrected says so in the 
 
 #### Exact organization names
 
-The source compares spaces too, and some names are on file with an extra one. So `exact` sends each value as typed, with single spaces, with each space doubled in turn, and with one at the end, which costs no request. A value over 120 characters is sent as typed only. `applied_filters` shows it as typed.
+The source compares spaces too, and some names are on file with an extra one. RePORTER also does not fold accents in `org_names` (`contains`), and award rows store ASCII spellings, so `expandOrgNames` sends every `org_names` entry both as typed and with NFD accents stripped (in linear time, stripping pre-existing combining marks first). Under `exact`, each expanded spelling goes out as typed, with single spaces, with each space doubled in turn, and with one at the end, which costs no request. A value over 120 characters is sent as typed only. `applied_filters` shows it as typed.
 
 #### Search text
 
@@ -248,6 +252,8 @@ The source drops a filter it can't read, or reads it as something wider, and rep
 Refused as `invalid_text`, without a request: an odd number of double quotes; no letter or digit; OR or NOT in capitals under `and`, and AND or NOT under `or`; and in `advanced`, an operator with nothing on one side, two side by side (`AND NOT` aside), parentheses that are empty or don't pair up, and more than 100 nested parentheses. `applied_filters` keeps `text` as typed and `text_operator` as given.
 
 **Possessives.** A final `'s` makes another word to the source. When `text` holds a possessive and not the plain name, a notice says how to cover both: under `and` and `advanced`, by writing `(Parkinson's OR Parkinson)` in `text` with `advanced`, and under `or`, by adding `Parkinson`. The plain name is never added unasked, since `Down's` would then find every "down".
+
+**Exclusion signs and wildcards.** `textSyntaxHints` checks raw `text` in a single linear pass before tokenization strips standalone punctuation, emitting `textSyntaxNotice` with no new refusals when it sees: (1) an unquoted leading `-` or `!` (at start, after whitespace, or after `(`) immediately before a word or non-empty quoted phrase (so stereochemical names like `(-)-epigallocatechin` do not trigger), advising `NOT` with `text_operator: "advanced"`; or (2) a `*` at a word edge or `?` inside a word, advising `OR` for word forms because RePORTER has no wildcards and treats singular and plural as different words. Both sentences combine when both patterns appear, and `nihreporter_analyze_funding` emits this notice on incomplete cohorts as well as complete ones.
 
 `toCriteria()` builds the request from an allowlist, because the source ignores a misspelled criterion and returns the unfiltered set.
 
@@ -266,7 +272,7 @@ Refused as `invalid_text`, without a request: an odd number of double quotes; no
 | `limit` | count | 10 | Cap 500 |
 | `offset` | int ≥ 0 | 0 | |
 
-**Output:** `projects[]`, `total`, `reachable_total`, `offset`, `limit`, `next_offset` (nullable), `sort`, `sort_order`, `strict_order`, `search_url` (nullable; opens the same search on RePORTER).
+**Output:** `projects[]`, `total`, `reachable_total`, `offset`, `limit`, `next_offset` (nullable), `sort`, `sort_order`, `strict_order`, `search_url` (nullable; opens the same search on RePORTER), `fields_not_requested[]` (optional row fields not named in `include`, empty when all three were requested; printed once above the rows in `content[]` and omitted per row when null, while requested nulls still read `"not reported"`).
 
 **Project row:** `appl_id`, `project_num`, `core_project_num`, `subproject_id`, `fiscal_year`, `title`, `investigators[]` (`name`, `profile_id`, `is_contact`), `organization` (`name`, `department`, `city`, `state`, `country`, `ipf_code`, `type_code`, `type_name`, `uei`), `agency_code`, `administering_ic` (`code`, `abbreviation`, `name`), `activity_code`, `award_type`, `funding_mechanism`, `award_amount`, `is_multiyear`, `is_active`, `project_start`, `project_end`, `budget_start`, `budget_end`, `opportunity_number`, `study_section` (`code`, `name`), `url`, `abstract`, `spending_categories[]` (`id`, `name`), `program_officers[]` (`name`). Every field except `appl_id` and `fiscal_year` is nullable. The last three are null unless asked for, as their descriptions say.
 
@@ -280,11 +286,12 @@ Refused as `invalid_text`, without a request: an odd number of double quotes; no
 | `unknown_code` | ValidationError | RePORTER holds no row for a code in any year | Pick a suggested value if this error has one, or list valid ones with nihreporter_list_reference under the topic this error names. Study sections have no topic: copy study_section.code from a row of a broader search. |
 | `ambiguous_code` | ValidationError | A secondary IC code | Send the parent abbreviation named in this error if the wider set is acceptable. To keep one code only, pick rows by administering_ic.code. nihreporter_list_reference topic ics shows how codes map. |
 | `too_many_unlisted_codes` | ValidationError | More than five values that need a check, study sections included | Send at most five unlisted codes per call. List known ones with nihreporter_list_reference. |
-| `invalid_identifier` | ValidationError | A `project_nums` value that isn't a grant number, or holds more than one | Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project. |
+| `invalid_identifier` | ValidationError | A `project_nums` value that isn't a grant or base contract number, or holds more than one | Send grant numbers such as R01CA240638 or base contract numbers such as HHSN272201400008C or 75N93019C00051, one to an entry. For a full contract modification number or an appl_id use nihreporter_get_project. |
 | `ambiguous_identifier` | ValidationError | Several grants share a number in `project_nums` that has no activity code. Data: `ambiguous: [{ input, value, grants }]` | Put the grant you mean in its place, or every grant this error lists, and call nihreporter_search_projects again. nihreporter_get_project with the short number shows what each one is. |
 | `conflicting_filters` | ValidationError | `active_only` with `fiscal_years`; `relevance` without `text`; `match_all_categories` without categories; `agency_role: "funding"` without `agencies` | Drop the input named in this error, or add the one it needs, and call nihreporter_search_projects again. For projects not yet ended in a fiscal year, keep fiscal_years and set date_filters field project_end from today. |
 | `invalid_range` | ValidationError | A minimum above its maximum, a from after its to, a date filter with neither, or a date field given twice | Correct the range named in this error and call nihreporter_search_projects again. |
 | `invalid_text` | ValidationError | `text` has no one reading (see Search text) | Correct text as this error says and call nihreporter_search_projects again. nihreporter_list_reference topic text_search has the syntax. |
+| `invalid_filter` | ValidationError | An entry in `org_names` or `opportunity_numbers` holds no letter or digit | Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_search_projects again. |
 | `invalid_name` | ValidationError | `pi_name` holds no letter | Send a name such as "Last, First", or a last name alone, and call nihreporter_search_projects again. |
 | `offset_beyond_window` | ValidationError | `offset` ≥ 15,000 | Narrow with fiscal_years, agencies, or activity_codes, or use nihreporter_analyze_funding for totals over the full set. |
 
@@ -305,7 +312,10 @@ An `offset` past the last row returns an empty page with the real `total`. The s
 | `unmatched_values` holds a value other than a profile id | Nothing in this set matches {values}. Any other filter may have left its awards out. Otherwise check the spelling, and for an organization search one distinctive word of its name alone. |
 | `unmatched_values` holds a profile id | No award in this set names profile id {ids}. RePORTER may name the person only on subprojects or outside any other filter, or may not hold the id. With `include_subprojects`, "on subprojects or" is left out, and several ids read "these people" and "the ids". |
 | A value of `org_names` with `contains` finds several organizations | See Organizations a value finds |
+| A value of `opportunity_numbers` matches several numbers or only part of one | See One value, several or partial opportunity numbers (`sharedOpportunitiesNotice`) |
+| `project_nums` with a base contract returns off-family substring hits | RePORTER matches project_nums as substrings, so this set/page also includes {n} award-years outside the requested contract family (up to 5 examples). |
 | `text` has a possessive and not the plain name | RePORTER takes a word with 's and the same word without it for two different ones, and text has only the first. To cover both forms, write (Parkinson's OR Parkinson) in text, with text_operator "advanced". Under `or`: To cover both forms of Parkinson's, add Parkinson to text. |
+| `text` has an unquoted leading `-`/`!` or edge `*` / internal `?` | `textSyntaxNotice`: RePORTER ignores leading `-`/`!` (use `NOT` with `text_operator` `"advanced"`) and has no `*`/`?` wildcards (join singular/plural or word forms with `OR`). |
 | `spending_categories` set, `include_subprojects` false | NIH puts spending categories on a center's subprojects, which are left out here. Set include_subprojects to see them. |
 | `spending_categories` set, the whole set is on the page, and a requested year has no rows | This set holds no award from FY{n}. NIH assigns spending categories to its own awards only, from FY2008, after the year has closed, so an empty year can be missing data and not zero funding. |
 | `total` > 15,000 | Only the first 15,000 of {total} rows can be reached. Narrow by fiscal_years, agencies, or activity_codes; for totals use nihreporter_analyze_funding. |
@@ -333,11 +343,12 @@ Organizations are listed with the most award-years first, equals by name, and a 
 
 ### `nihreporter_get_project`
 
-> Read one NIH grant or contract in full: abstract, investigators, program officers, study section, costs, its award history across fiscal years, and linked PubMed ids. Accepts a core project number, a full award number, an application id, or a whole contract number, and grant numbers the way papers cite them.
+> Read one NIH grant or contract in full: abstract, investigators, program officers, study section, costs, its award history across fiscal years, and linked PubMed ids. Accepts a core project number, a full award number, an application id, a base contract number (including HHSN citations), or a whole contract number, and grant numbers the way papers cite them.
 
 | Param | Type | Default | Notes |
 |:------|:-----|:--------|:------|
 | `project` | string | required | See below. Aliases: `project_num`, `core_project_num`, `appl_id` |
+| `history_limit` | count, min 0 | 50 | Cap 500. `0` leaves `funding_history` empty while keeping `project` and `totals` |
 | `include_subprojects` | boolean | `false` | One more request |
 | `subproject_limit` | count | 25 | Cap 500 |
 | `include_publications` | boolean | `true` | One more request |
@@ -352,15 +363,16 @@ Organizations are listed with the most award-years first, equals by name, and a 
 | Without the activity code, or with two | `CA240638`, `CA16042-49S1`, `K99/R00CA240638` | `short`, the institute code and serial number. Two codes must both be listed |
 | Four or five digits of serial number | `P30 CA16042` | Filled to six, `P30CA016042`, with a note |
 | The letters O, I, or L for a digit of the activity code, or O in the serial number | `RO1CA240638`, `T32 GMO7759` | `R01CA240638`, `T32GM007759`, with a note. An activity code is corrected only when it is unlisted as typed and exactly one listed code comes of it |
-| Words before or after the number: a funder, `grant`, `award`, `number`, `no.`, `#`, brackets, PubMed's ending, or a final `.`, `,`, `;` | `NIH/NCI grant no. R01CA240638`, `R01 CA240638/CA/NCI NIH HHS/United States` | Dropped |
+| Words before or after the number: a funder, `grant`, `award`, `contract`, `number`, `no.`, `#`, brackets, PubMed's ending, or a final `.`, `,`, `;` | `NIH/NCI grant no. R01CA240638`, `R01 CA240638/CA/NCI NIH HHS/United States` | Dropped |
 | Any words after a year, or, without one, whose grant it is | `5R01CA900001-03 (renewed)`, `R01CA900001 to T.L.`, `(JKL)` | Dropped |
+| Base contract number: Shape 1 `(HHSN\|HHSP)?\d{12}[A-Z]`, Shape 2 `75N\d{5}[A-Z]\d{5}` (optional hyphens), or bare 5-digit `N` contract `N\d{2}[A-Z]{2}\d{5}` (with no type digit or year) | `HHSN272201400008C`, `272201400008C`, `HHSP233201500059I`, `75N93019C00051`, `N01HC95160` | `contract`: normalized `base` covering every modification and award-year. Leading `HHSN` is dropped with a note (`HHSP` is kept); a bare 5-digit `N` contract also carries `zeroFilledCore` (`N01HC095160`) |
 | A whole contract number with an `N` activity code that is numbered like a grant | `N01HC95160-27-0-1` | `other`, with the serial number as typed |
 | Opens like a grant number but fits none of the above: fewer than four digits of serial number, too many, two numbers, other words with no year, a wildcard | `R01CA900001-03-05` | `invalid_identifier`. A short serial number can't be completed safely, and a second number would be lost. Without an activity code the value is `other`, since other funders number their grants the same way |
-| Anything else with a digit | `75N93020D00005-P00005-759302000001-3`, `233-03-0034-10` | `other`: a contract or other number, matched exactly on `project_num`, spaces aside |
+| Anything else with a digit | `75N93020D00005-P00005-759302000001-3`, `233-03-0034-10` | `other`: a full contract modification or non-family number, matched exactly on `project_num`, spaces aside |
 
 Funders are NIH, HHS, DHHS, PHS, USPHS, CDC, NCCAM, and every agency code and institute abbreviation of three letters or more in the bundled tables. A year of up to four digits is kept as typed, and after a type digit or an `N` code up to six, which hold a year and a subproject.
 
-**Finding the rows.** A grant is looked up with `project_nums` holding its institute code and serial number, and the rows whose `core_project_num` equals the one requested are its history. The rest go to `related_projects`: a grant keeps its serial number when its activity code changes, as in K99 → R00 or R01 → R37 → R01, so one core number alone can miss ten years in the middle. An older contract can hold the number too. A number without an activity code is looked up the same way: with one grant under it, that grant is shown and `resolved_as` is its core number. With several, the call is a miss that lists all of them in `related_projects`, even when a year fits only one. With none, it is the usual miss, and `resolved_as` is the six-digit number. A contract is looked up with `project_nums` holding the part of its number before the first slash, keeping only rows whose `project_num` is equal once spaces are dropped. That criterion matches prefixes (`U19NS1323` returned 121 rows from other grants), and it finds nothing for a number on file with a space in it, such as `HHSP233201500059I/ HHSP23337010T`.
+**Finding the rows.** A grant is looked up with `project_nums` holding its institute code and serial number, and the rows whose `core_project_num` equals the one requested are its history. The rest go to `related_projects`: a grant keeps its serial number when its activity code changes, as in K99 → R00 or R01 → R37 → R01, so one core number alone can miss ten years in the middle. An older contract can hold the number too. A number without an activity code is looked up the same way: with one grant under it, that grant is shown and `resolved_as` is its core number. With several, the call is a miss that lists all of them in `related_projects`, even when a year fits only one. With none, it is the usual miss, and `resolved_as` is the six-digit number. A base contract (`kind: 'contract'`) is looked up by its normalized `base` (dropping `HHSN` lets one request find both prefixed and unprefixed rows) and filtered strictly by `contractBaseOf(row.project_num) === base` so off-family substring hits such as `GS-10F-0050L/HHSP233201500115G` stay out of the history. A bare 5-digit `N` contract queries `[base, zeroFilledCore]` in one request: when 5-digit rows exist, they form the history and 6-digit zero-filled rows go to `related_projects`; when only 6-digit rows exist (pre-FY2007), it falls back to them as a `grant` family with the six-digit fill note. Any other contract (`kind: 'other'`) is looked up with `project_nums` holding the part of its number before the first slash, keeping only rows whose `project_num` is equal once spaces are dropped. That criterion matches substrings (`U19NS1323` returned 121 rows from other grants), and it finds nothing for a number on file with a space in it, such as `HHSP233201500059I/ HHSP23337010T`. For an `appl_id`, `familyOf` resolves a grant core first, then `contractBaseOf(project_num)` (including `zeroFilledCore` for 5-digit `N` contracts), and otherwise `other`.
 
 **Which award-year is shown.** The one asked for if it exists (`record_match: "exact"`); a number typed without its type digit (`R01CA240638-03`) matches the row whose `project_num` ends with it. Otherwise the latest fiscal year, preferring a base award over a supplement (`award_type` 3), then the highest `appl_id` (`record_match: "latest"`, with guidance if a specific year was asked for).
 
@@ -369,33 +381,34 @@ Funders are NIH, HHS, DHHS, PHS, USPHS, CDC, NCCAM, and every agency code and in
 | Field | Contents |
 |:------|:---------|
 | `found`, `guidance` | `guidance` says what to know about the match, or what to try after a miss. Null when there is nothing to say |
-| `query` | `input`, `kind` (`appl_id` \| `grant` \| `short` \| `other`), `resolved_as`: the number the history covers, or on a miss the number looked up. Null when an `appl_id` has no record, and when several grants have a short number |
+| `query` | `input`, `kind` (`appl_id` \| `grant` \| `short` \| `contract` \| `other`), `resolved_as`: the number the history covers, or on a miss the number looked up. Null when an `appl_id` has no record, and when several grants have a short number |
 | `record_match` | `exact` \| `latest` \| null |
 | `project` | The project row, plus `abstract`, `public_health_relevance`, `preferred_terms[]`, `program_officers[]`, `spending_categories[]`, `direct_cost`, `indirect_cost`, `funding_ics[]` (`abbreviation`, `name`, `fiscal_year`, `total_cost`), `award_notice_date`, `congressional_district`, `assistance_listing`, `date_added`. Null on a miss |
-| `funding_history[]` | `fiscal_year`, `appl_id`, `project_num`, `award_type`, `award_amount`, `is_multiyear`, `is_active`, `budget_start`, `budget_end`, `organization`, `contact_pi`; newest first, subprojects excluded |
-| `totals` | Every figure in Totals, plus `first_fiscal_year`, `last_fiscal_year`. Null when there is no history (a miss, or a subproject whose parent isn't on record), where zeros would read as an award without a published amount, and when more than 2,000 rows match |
-| `related_projects[]` | Other core numbers with the same IC and serial number: `core_project_num`, `activity_code`, `title`, `contact_pi`, `first_fiscal_year`, `last_fiscal_year`, `shares_investigator` (a profile id in common, or null when either side has none to compare, as on every miss). Filled on a miss too, where it catches a wrong activity code, and with every grant when several have a short number. Always empty for a number outside the grant format |
+| `funding_history[]` | `fiscal_year`, `appl_id`, `project_num`, `award_type`, `award_amount`, `is_multiyear`, `is_active`, `budget_start`, `budget_end`, `project_end`, `organization`, `contact_pi`; newest first, up to `history_limit`, subprojects excluded |
+| `history_total` | Total award-years under `resolved_as` without subprojects (`0` on a miss or when there is no history, `null` when the history could not be read whole) |
+| `totals` | Every figure in Totals, plus `first_fiscal_year`, `last_fiscal_year`, always over every award-year under `resolved_as` regardless of `history_limit`. Null when there is no history (a miss, or a subproject whose parent isn't on record), where zeros would read as an award without a published amount, and when more than 2,000 rows match |
+| `related_projects[]` | Other core numbers with the same IC and serial number, or pre-FY2007 zero-filled award-years of a 5-digit `N` contract: `core_project_num`, `activity_code`, `title`, `contact_pi`, `first_fiscal_year`, `last_fiscal_year`, `shares_investigator` (a profile id in common, or null when either side has none to compare, as on every miss). Filled on a miss too, where it catches a wrong activity code, and with every grant when several have a short number. Always empty for other contract numbers |
 | `subprojects` | Null unless requested, and on a miss: `total`, `items[]` (`appl_id`, `subproject_id`, `fiscal_year`, `title`, `award_amount`; every year, latest first), `shown` |
 | `publications` | Null when not requested, and on a miss: `total_links`, `reachable_links`, `pmids[]` (numbers, newest first), `next_offset` |
-| `truncated` | True when any list is shorter than what RePORTER holds for it |
+| `truncated` | True when any list is shorter than what RePORTER holds for it, or when history is incomplete. `history_limit: 0` on a complete history does not count as truncated |
 
-**Enrichment:** `clamped`, and `notice` for how to read the rest of a list that was cut.
+**Enrichment:** `clamped`, and `notice` for how to read the rest of a list that was cut. When `history_limit` cuts a complete history (`shown > 0 && shown < history_total`), the notice suggests raising `history_limit` (up to 500, when below cap) and/or calling `nihreporter_search_projects` with `project_nums` for `grant` and `contract` families — never for non-base `other` contract numbers.
 
 **Longer PMID lists.** `next_offset` works as `offset` in `nihreporter_get_publication_links` for the same core number, whatever `limit` each call uses: both sort by `pmid` descending, and `offset` counts rows, not pages. (Offset 25 with a limit of 100 returned exactly rows 25–124 of the 500-row page.) The notice says so in full: "{total} PMIDs are linked. Continue with nihreporter_get_publication_links, projects ["{core}"], offset {next}."
 
-**Calls:** history (one page of 500, up to four); full record by `appl_id`; subprojects (`sub_project_only: true`); publications by core number. An `appl_id` input fetches the record first, then the history. A subproject's `appl_id` shows that subproject, and its history and totals are the parent's. A contract skips the publications request and returns `total_links: null` with guidance, because its core number is shared with unrelated contracts.
+**Calls:** history (one page of 500, up to four); full record by `appl_id`; subprojects (`sub_project_only: true`); publications by core number. An `appl_id` input fetches the record first, then the history (resolving a recognized contract row to its base contract family). A subproject's `appl_id` shows that subproject, and its history and totals are the parent's. A 5-digit `N` contract looks up publications under its 6-digit zero-filled core; other contracts skip the publications request and return `total_links: null` with guidance, because their core number is shared with unrelated contracts.
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
-| `invalid_identifier` | ValidationError | The value fits no form above, or holds more than one number | Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, or a contract number copied whole from project_num. Find one with nihreporter_search_projects. |
+| `invalid_identifier` | ValidationError | The value fits no form above, or holds more than one number | Send one number: a core number such as R01CA240638, an award number such as 5R01CA240638-03, an appl_id, a base contract number such as HHSN272201400008C or 75N93019C00051, or a contract number copied whole from project_num. Find one with nihreporter_search_projects. |
 
 What was filled in or corrected to read the number opens `guidance`, on a hit, a miss, and among several grants.
 
 **Guidance when several grants have a short number:** "4 grants have the number HG000022: A, B, C, and D. related_projects says what each one is. Send the one you mean whole. To total them together, call nihreporter_analyze_funding with all of them in project_nums."
 
-**Guidance on a miss:** "RePORTER holds no record for {value}. It doesn't say whether the number was never assigned, never funded, or mistyped. Check the number, or search by title or investigator with nihreporter_search_projects." When related projects were found, it points to them. A contract number that only opens longer ones names up to five of those instead, and when there are too many of them to read, doesn't claim that none is filed under exactly that number.
+**Guidance on a miss:** "RePORTER holds no record for {value}. It doesn't say whether the number was never assigned, never funded, or mistyped. Check the number, or search by title or investigator with nihreporter_search_projects." When related projects were found, it points to them. A contract number that matches longer or similar numbers names up to five of those instead, and when there are too many of them to read, doesn't claim that none is filed under exactly that number.
 
-**Other guidance:** the award-year asked for isn't on record and the latest is shown; the `appl_id` is a subproject, so history and totals are the parent's; the history is incomplete; no article links are listed for a contract.
+**Other guidance:** the award-year asked for isn't on record and the latest is shown (`Raise history_limit to list the others.` when 0 shown, `funding_history lists the newest {shown}.` when sliced or incomplete, `funding_history lists the others.` when complete); the `appl_id` is a subproject, so history and totals are the parent's; the history is incomplete; a contract family covers more than one distinct task order (ignoring single-task placeholders `0` and `9999`), advising a lookup by full `project_num` from `funding_history`; a 5-digit `N` contract has pre-FY2007 zero-filled award-years in `related_projects`, advising `nihreporter_analyze_funding` with `project_nums ["{base}"]` to total both together; no article links are listed for a contract without a zero-filled core.
 
 **Guidance when a related project shares an investigator:** "{related} has the same institute and serial number and an investigator in common, so it is probably the same grant under another activity code. This history leaves it out. To total them together, call nihreporter_analyze_funding with both in project_nums."
 
@@ -414,11 +427,11 @@ Exactly one of `projects` and `pmids`. `limit` and `offset` have no effect with 
 
 **Long lists** are taken whole and read over several calls. The list limits count entries after blanks are dropped, repeats included, and `NIHREPORTER_CLAMP_LIMITS` doesn't apply to them: nothing is cut. Every entry is parsed before the first request, so one that can't be read fails the call wherever it stands, and the error names each such text once. All `appl_id` entries are traced on every call, in one request, so that an `appl_id` and a core number of one grant are one project on both sides of the cut. `deferred` holds what this call didn't look up, as typed (trimmed), in order, each once under its first spelling, and always as strings, to go back into the same input.
 
-**Output:** `projects[]` (`input`, `core_project_num`, `total_links`, `reachable_links`, `pmids[]`, `next_offset`, `guidance`), `articles[]` (`pmid`, `linked`, `grants[]` with `core_project_num`, `latest_appl_id`, `latest_fiscal_year`, `title`, `contact_pi`, `organization`, `administering_ic`), `unlinked_pmids[]`, `deferred[]`, `truncated`.
+**Output:** `projects[]` (`input`, `core_project_num`, `total_links`, `reachable_links`, `pmids[]`, `next_offset`, `guidance`), `articles[]` (`pmid`, `linked`, `grants[]` with `core_project_num`, `latest_appl_id`, `latest_fiscal_year`, `title`, `contact_pi`, `organization`, `administering_ic`), `unlinked_pmids[]`, `deferred[]`, `truncated`. In `content[]`, empty `### PMID` sections are skipped when `linked === false && grants.length === 0` (already listed in `Unlinked PMIDs`), while `structuredContent.articles` keeps every looked-up article and `content[]` still renders `linked === null` sections.
 
 **Calls**
 
-- `projects`: one lookup if any input is an `appl_id`, one for the numbers without an activity code among the 10 to be read, then one request per project. One at a time is what makes each list strictly ordered and gives each grant its own total. A contract is answered without a request, as in `nihreporter_get_project`: `core_project_num` and `total_links` null, and guidance. So is an `appl_id` with no record. So is a short number that no grant or several have, whose guidance says which. All of these take one of the 10 places. Two spellings of one project are read once, and a notice names the second. A short number that turns out to be a grant also listed in full is listed once too, so fewer than 10 are listed then. What was filled in or corrected opens that project's `guidance`. An `offset` past the end is said there too, since each project has its own total. `truncated` is true when a `next_offset` or `deferred` is not empty.
+- `projects`: one lookup if any input is an `appl_id`, one for the numbers without an activity code among the 10 to be read, then one request per project. One at a time is what makes each list strictly ordered and gives each grant its own total. A 5-digit `N` contract looks up links under its 6-digit zero-filled core; any other contract is answered without a request, as in `nihreporter_get_project`: `core_project_num` and `total_links` null, and guidance. So is an `appl_id` with no record. So is a short number that no grant or several have, whose guidance says which. All of these take one of the 10 places. Two spellings of one project are read once, and a notice names the second. A short number that turns out to be a grant also listed in full is listed once too, so fewer than 10 are listed then. What was filled in or corrected opens that project's `guidance`. An `offset` past the end is said there too, since each project has its own total. `truncated` is true when a `next_offset` or `deferred` is not empty.
 - `pmids`: of up to 100 distinct articles, pages of 500 links until all are read (only the first page when there are more than the 10,000 the source serves), then one projects request for the distinct `applid` values. `applid` is the grant's latest application by NIH's count, which can be a supplement where `nihreporter_get_project` would show the base award. It gives current details either way; a grant whose application isn't returned keeps its number and `latest_appl_id`, which come from the link, with the other details null. If the distinct (project, PMID) pairs read don't equal the source's total, `truncated` is true, an article with no link seen has `linked: null` and stays out of `unlinked_pmids`, and a notice says to send fewer PMIDs: links are ordered by PMID alone, so a tie at a page edge can hide one. `unlinked_pmids` covers the articles looked up, never a deferred one. `truncated` is also true when articles were deferred.
 
 | Reason | Code | When | Recovery |
@@ -441,7 +454,7 @@ Exactly one of `projects` and `pmids`. `limit` and `offset` have no effect with 
 |:------|:-----|:--------|:------|
 | `pi_profile_id` | int? | | |
 | `pi_name` | string? | | "Last, First" is best. "First Last", a last name alone, or a last name with initials ("Doudna JA") also works. Titles, degrees, and suffixes such as Jr are left out of the search |
-| `org_name` | string? | | Narrows a name search |
+| `org_name` | string? | | Narrows a name search. Needs at least one letter or digit (`invalid_filter`); sent both as typed and with NFD accents stripped (`expandOrgNames`) |
 | `fiscal_years` | int[]? ≤ 50 | | Narrows a name search. Not allowed with `pi_profile_id` |
 | `candidate_limit` | count | 10 | Cap 100 |
 | `project_limit` | count | 25 | Cap 500 |
@@ -479,7 +492,7 @@ Two profile ids are never merged. NIH says a person who has held several account
 | `by_administering_ic[]`, `by_fiscal_year[]` | Breakdown groups |
 | `co_investigators[]` | Everyone else named on those awards: `profile_id`, `name`, `projects` (distinct projects shared); most shared first, all of them. Someone with no profile id is told apart by name alone, with `profile_id` null |
 | `subproject_award_years` | Subproject rows naming this person, never in the totals. Above 0, the guidance says how to list them: nihreporter_search_projects with pi_profile_ids [{id}] and include_subprojects true |
-| `publication_links` | `total_links`, `distinct_pmids` (null unless all links were read), `complete`. Grants only, since contract core numbers are shared; null when there is no grant |
+| `publication_links` | `total_links`, `distinct_pmids` (null unless all links were read), `complete`. Grants and 5-digit `N` contracts (via their 6-digit zero-filled core), since other contract core numbers are shared; null when there is none |
 | `truncated` | True when `candidates` or `projects` was cut at its limit |
 
 `total_award_amount` is the full amount of every award that names the investigator. RePORTER publishes no per-person share, and the field description says so. `publication_links` counts papers linked to those grants, including center and training grants, not papers by this person.
@@ -489,6 +502,7 @@ Two profile ids are never merged. NIH says a person who has held several account
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
 | `invalid_name` | ValidationError | `pi_name` holds no letter | Send a name such as "Last, First", or a last name alone, and call nihreporter_get_pi_portfolio again. |
+| `invalid_filter` | ValidationError | `org_name` holds no letter or digit | Send an organization name with letters or digits, such as "Mayo", or omit org_name, and call nihreporter_get_pi_portfolio again. |
 | `one_selector_required` | ValidationError | Both a name and an id, or neither | Send exactly one of pi_name and pi_profile_id. With only a name, send pi_name: if several people match, the answer lists them with their profile ids. |
 | `conflicting_filters` | ValidationError | `org_name` or `fiscal_years` with `pi_profile_id` | Drop org_name and fiscal_years when sending pi_profile_id. For filtered rows use nihreporter_search_projects with pi_profile_ids, and for filtered totals nihreporter_analyze_funding with pi_profile_ids. |
 
@@ -550,7 +564,7 @@ Slices add up correctly because the canvas is a set keyed by `appl_id`: overlapp
 
 **Enrichment:** `code_resolution`, `unmatched_values`, `clamped`, `notice`.
 
-**Group:** `key` (nullable), `label` (nullable), `award_years`, `projects`, `award_years_without_amount`, `total_award_amount`, `median_award_amount`, `multiyear_award_years` (nullable), `multiyear_award_amount` (nullable). Rows with no value for the dimension form a group with key `null`, so amounts add up. `organization` groups by `org_ipf_code`, labelled with the latest name, or by name when there is no code (NIH's own labs). `organization_type` groups by `org_type_code`, labelled from the code alone (`10` Higher education, `20` Research institutes, `30` Independent hospitals, `NP` Other nonprofits, `FP` For-profits), since names differ from award to award. A code in no table keeps its key with a null label. NIH laboratories, organizations outside the US, and many contracts, university contracts included, have no code. `study_section` groups by code, labelled with its latest name, or `Special Emphasis Panel` for codes that start with `Z`, which cover many panels. `fiscal_year` is ordered by year, and `group_limit` keeps the latest years; the others are ordered by total amount (nulls last), then award-years, then key. `combined_*` is null or empty while any cohort is unfinished or only one is staged.
+**Group:** `key` (nullable), `label` (nullable), `award_years`, `projects`, `award_years_without_amount`, `total_award_amount`, `median_award_amount`, `award_amount_spread` (nullable), `multiyear_award_years` (nullable), `multiyear_award_amount` (nullable). Rows with no value for the dimension form a group with key `null`, so amounts add up. `organization` groups by `org_ipf_code`, labelled with the latest name, or by name when there is no code (NIH's own labs). `organization_type` groups by `org_type_code`, labelled from the code alone (`10` Higher education, `20` Research institutes, `30` Independent hospitals, `NP` Other nonprofits, `FP` For-profits), since names differ from award to award. A code in no table keeps its key with a null label. NIH laboratories, organizations outside the US, and many contracts, university contracts included, have no code. `study_section` groups by code, labelled with its latest name, or `Special Emphasis Panel` for codes that start with `Z`, which cover many panels. `fiscal_year` is ordered by year, and `group_limit` keeps the latest years; the others are ordered by total amount (nulls last), then award-years, then key. `combined_*` is null or empty while any cohort is unfinished or only one is staged.
 
 `next_step` is always: "Call nihreporter_dataframe_describe with this canvas_id for tables and columns, then nihreporter_dataframe_query."
 
@@ -561,19 +575,22 @@ Slices add up correctly because the canvas is a set keyed by `appl_id`: overlapp
 1. No matches: "No award-years matched. Drop the narrowest filter and call nihreporter_analyze_funding again."
 2. `unmatched_values`, as in search. With `text` or `spending_categories`, the profile id sentence leaves out "on subprojects or".
 3. Organizations a value finds, as in search.
-4. A possessive, as in search. It is also given while the cohort is incomplete.
-5. A requested year without spending categories, as in search.
-6. The current fiscal year or a later one: "FY{n} is still being awarded, so it isn't comparable with earlier years." The fiscal year turns over on October 1.
-7. `award_years_without_amount` > 0: "{n} award-years carry no published amount and are not in the total."
-8. `multiyear_award_years` > 0: "{n} award-years, with {amount} of the total, are multi-year awards: one amount pays for the whole budget period and is booked in one fiscal year. Each group's part is in multiyear_award_amount. Set it apart before comparing years." When none of them has an amount, it is "{n} award-years are multi-year awards: one amount pays for the whole budget period and is booked in one fiscal year." and stops there.
-9. `subprojects_counted` > 0: "{n} subprojects matched where their parent award didn't, and are counted in place of their parents. NIH's amounts for a center's subprojects can add up to more than the center's own award." With `pi_profile_ids` it goes on: "nihreporter_get_pi_portfolio leaves subprojects out, so its totals can be lower."
-10. Subprojects of investigators left out: "Subprojects that name these investigators are not counted (65 award-years), as in nihreporter_get_pi_portfolio. To list them, call nihreporter_search_projects with the same filters and include_subprojects true." One id reads "this investigator". When the number isn't known: "Subprojects that name these investigators are not counted, and RePORTER didn't say how many there are."
-11. `agency_role: "funding"`: "Totals are whole awards. For what each IC paid, read the funding_ic breakdown."
+4. Opportunity numbers a value finds (`sharedOpportunitiesNotice`), as in search.
+5. Off-family contract substring hits (`offFamilyProjectNumsNotice`), as in search.
+6. A possessive, as in search. It is also given while the cohort is incomplete.
+7. Exclusion signs (`-`/`!`) or wildcards (`*`/`?`) in `text` (`textSyntaxNotice`), as in search. Also given while the cohort is incomplete.
+8. A requested year without spending categories, as in search.
+9. The current fiscal year or a later one: "FY{n} is still being awarded, so it isn't comparable with earlier years." The fiscal year turns over on October 1.
+10. `award_years_without_amount` > 0: "{n} award-years carry no published amount and are not in the total."
+11. `multiyear_award_years` > 0: "{n} award-years, with {amount} of the total, are multi-year awards: one amount pays for the whole budget period and is booked in one fiscal year. Each group's part is in multiyear_award_amount. Set it apart before comparing years." When none of them has an amount, it is "{n} award-years are multi-year awards: one amount pays for the whole budget period and is booked in one fiscal year." and stops there.
+12. `subprojects_counted` > 0: "{n} subprojects matched where their parent award didn't, and are counted in place of their parents. NIH's amounts for a center's subprojects can add up to more than the center's own award." With `pi_profile_ids` it goes on: "nihreporter_get_pi_portfolio leaves subprojects out, so its totals can be lower."
+13. Subprojects of investigators left out: "Subprojects that name these investigators are not counted (65 award-years), as in nihreporter_get_pi_portfolio. To list them, call nihreporter_search_projects with the same filters and include_subprojects true." One id reads "this investigator". When the number isn't known: "Subprojects that name these investigators are not counted, and RePORTER didn't say how many there are."
+14. `agency_role: "funding"`: "Totals are whole awards. For what each IC paid, read the funding_ic breakdown."
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
 | `no_filters` | ValidationError | No filter | Add fiscal_years, agencies, or another filter, then call nihreporter_analyze_funding again. |
-| `unknown_code`, `ambiguous_code`, `too_many_unlisted_codes`, `invalid_identifier`, `ambiguous_identifier`, `invalid_range`, `invalid_text` | ValidationError | As in search | As in search, naming nihreporter_analyze_funding |
+| `unknown_code`, `ambiguous_code`, `too_many_unlisted_codes`, `invalid_identifier`, `ambiguous_identifier`, `invalid_range`, `invalid_text`, `invalid_filter` | ValidationError | As in search | As in search, naming nihreporter_analyze_funding |
 | `conflicting_filters` | ValidationError | As in search, `relevance` aside | Drop the input named in this error, or add the one it needs. With active_only, drop fiscal_years to total every active award, or drop active_only and filter is_active on the staged award_years table with nihreporter_dataframe_query. |
 | `cohort_too_large` | ValidationError | More than 15,000 matches. Data: `matched_rows`, `reachable` | Split it by fiscal_years, or by institute in agencies when a year is still too large or active_only is set, which excludes fiscal_years. Call nihreporter_analyze_funding once per slice with fact_limit 0 so that every slice is staged, starting without a canvas_id and passing the one it returns to each later call. The split is complete when staged.rows equals the matched_rows in this error. |
 | `canvas_busy` | RateLimited, retryable | Ten calls are already waiting for the canvas | Wait a few seconds, then repeat the same call. Send the calls for one canvas one at a time. |
@@ -593,7 +610,7 @@ A complete cohort never fails for want of a canvas, even one that expires during
 | `limit` | count | 50 | Cap 500 |
 | `offset` | int ≥ 0 | 0 | |
 
-Code topics: `ics`, `agencies`, `activity_codes`, `award_types`, `funding_mechanisms`, `spending_categories`, `organization_types`, `departments`, `states`. Text topics: `text_search`, `identifiers`, `amounts`, `limits`.
+Code topics: `ics`, `agencies`, `activity_codes`, `award_types`, `funding_mechanisms`, `spending_categories`, `organization_types`, `departments`, `states`, `countries`. Text topics: `text_search`, `identifiers`, `amounts`, `limits`.
 
 **Output:** `topic`, `entries[]` (`code`, `name` nullable, `details` nullable), `text` (null for code topics), `total`, `next_offset`, `source`, `as_of`. `details` carries the rest: an IC's agency and secondary codes, an activity code's category, or "seen on awards, not on NIH's published list". `openWorldHint: false`. No declared errors. An empty filter result lists the topics in a notice.
 
@@ -702,7 +719,7 @@ interface ProjectRead {
 
 ```ts
 // services/codes/code-resolver.ts
-resolveCodes(filters: ProjectFilters, call: CallBudget): Promise<{ filters: ProjectFilters; codeResolution: CodeResolution[] }> // also turns project_nums into core numbers
+resolveCodes(filters: ProjectFilters, call: CallBudget): Promise<{ filters: ProjectFilters; codeResolution: CodeResolution[] }> // also turns project_nums into core numbers / base contracts and normalizes opportunity_numbers
 
 // services/codes/find-grants.ts
 findGrants(numbers: readonly string[], call: CallBudget): Promise<ReadonlyMap<string, readonly string[]>> // core numbers under each short number; a lookup cut short throws
@@ -711,6 +728,10 @@ findGrants(numbers: readonly string[], call: CallBudget): Promise<ReadonlyMap<st
 readCohort(req: CohortRequest, call: CallBudget): Promise<CohortReading> // CohortReading.profileIds is null unless pi_profile_ids is set and this call read every row
 countSubprojects(criteria: ProjectCriteria, call: CallBudget): Promise<number | null> // null when it can't be had; throws only when the caller cancels
 profileIdsOn(rows: readonly UpstreamProject[]): Set<number>
+
+// services/funding/source-text.ts
+decodeSourceText(value: string): string // single-pass XML + numeric entities, lone surrogates -> U+FFFD, Adobe Symbol PUA + overrides, remaining PUA -> U+FFFD, Win-1252 C1 except U+0085, other controls dropped preserving whitespace/line breaks
+collapseWhitespace(value: string | null | undefined): string | null // collapses whitespace including U+0085; no decoding
 
 // services/funding/award-row.ts
 AWARD_ROW_FIELDS: readonly string[]              // include_fields for any read that will be totalled
@@ -725,16 +746,25 @@ countedApplIds(rows: readonly AwardRow[]): Set<number> // the subproject rule al
 
 // mcp-server/tools/project-filters.ts
 projectFilterShape                               // Zod raw shape to spread; ProjectFilters is its inferred type
-validateFilters(filters: ProjectFilters, hasOtherFilter?: boolean): void // throws no_filters (unless hasOtherFilter), conflicting_filters, invalid_range, invalid_identifier. Runs before resolveCodes
+validateFilters(filters: ProjectFilters, hasOtherFilter?: boolean): void // throws no_filters (unless hasOtherFilter), conflicting_filters, invalid_range, invalid_identifier, invalid_filter. Runs before resolveCodes
 toCriteria(filters: ProjectFilters): ProjectCriteria // takes resolved filters; callers add exclude_subprojects, PI criteria, use_relevance
 appliedFilters(filters: ProjectFilters): { filter: string; values: string[] }[] // resolved filters in effect
+offFamilyProjectNums(filters: Pick<ProjectFilters, 'project_nums'>, rows: readonly Pick<AwardRow, 'core_project_num' | 'project_num'>[]): OffFamilyProjectNums | null
 unmatchedValues(filters: ProjectFilters, rows: readonly AwardRow[] | null, profileIds?: ReadonlySet<number> | null): { filter: string; value: string }[] | null // null when not checked
-readGrantNumbers(projectNums: readonly string[]): { grant: GrantId; value: string }[] // throws invalid_identifier
+readGrantNumbers(projectNums: readonly string[]): { grant: FilterProjectId; value: string }[] // throws invalid_identifier
 
 // mcp-server/tools/organization-names.ts
+stripAccents(text: string): string
+expandOrgNames(values: readonly string[]): string[]
 exactSpellings(name: string): string[]
 nameFinder(value: string, match: ProjectFilters['org_match']): (name: string) => boolean
 sharedNames(filters: Pick<ProjectFilters, 'org_match' | 'org_names'>, names: readonly (string | null)[]): SharedName[]
+
+// mcp-server/tools/opportunity-numbers.ts
+hasFilterText(value: string): boolean
+normalizeOpportunityNumber(value: string): NormalizedOpportunity
+opportunityMatches(pattern: string, actual: string): boolean
+sharedOpportunities(filters: Pick<ProjectFilters, 'opportunity_numbers'>, numbers: readonly (string | null)[]): SharedOpportunity[]
 
 // mcp-server/tools/count-input.ts
 countInput(opts: { name: string; default: number; min?: number; cap: number; description: string }): { schema(gates: ToolGates): ZodType<number>; apply(value: number, ctx: Context, tool: string): { value: number; clamped: Clamped[] } }
@@ -750,21 +780,23 @@ appliedFiltersSchema, clampedSchema, codeResolutionSchema, unmatchedValuesSchema
 renderAppliedFilters(items), renderClamped(items), renderCodeResolution(items), renderUnmatchedValues(items)
 
 // mcp-server/tools/markdown-text.ts
-inline(value: string | null | undefined): string // escaped, or "not reported"
+inline(value: string | null | undefined): string // whitespace collapsed + escaped (no entity/PUA decoding, so echoed caller inputs stay raw), or "not reported"
 blockQuote(value: string): string[]              // every line escaped and quoted; follow it with a blank line
 cell(value: string | null | undefined): string   // as inline, for a table cell
 usd(value: number | null): string                // "$1,234", or "not reported"
 
 // mcp-server/tools/project-id.ts, investigator-name.ts
 parseProjectId(input: string): ProjectId | null
-// ProjectId: { kind: 'appl_id'; applId } | { kind: 'grant'; core } & GrantParts | { kind: 'short'; number } & GrantParts | { kind: 'other'; projectNum }
+// ProjectId: { kind: 'appl_id'; applId } | { kind: 'grant'; core } & GrantParts | { kind: 'short'; number } & GrantParts | { kind: 'contract'; base; zeroFilledCore?; note? } | { kind: 'other'; projectNum }
 // GrantParts: { icCode; serial; type: string | null; projectNum: string | null; note?: string }
+contractBaseOf(projectNum: string | null | undefined): string | null
+zeroFilledContractCore(base: string): string | null
 parseInvestigatorName(input: string): { criteria: NameCriterion[]; initials: Initials | null; leftOut: string[]; searched: string; compared: string; initialsFit(person: UpstreamInvestigator): 'both' | 'first' | 'name' | null; match(person: UpstreamInvestigator): 'exact' | 'partial' | null }
 nameNotes(name: InvestigatorName, opts: { isCompared: boolean }): string[]
 
 // mcp-server/tools/project-record.ts, funding-output.ts: Zod output schemas with their format() halves
 // Renderers return lines ending in a blank one, so blocks can be laid end to end
-projectRowSchema, PROJECT_ROW_FIELDS, OPTIONAL_ROW_FIELDS, toProjectRow(row), renderProjectRow(row)
+projectRowSchema, PROJECT_ROW_FIELDS, OPTIONAL_ROW_FIELD_NAMES, OPTIONAL_ROW_FIELDS, toProjectRow(row), renderProjectRow(row, fieldsNotRequested?)
 projectRecordSchema, PROJECT_RECORD_FIELDS, toProjectRecord(row), renderProjectRecord(record) // get_project's `project`
 fundingTotalsSchema, fundingGroupSchema, breakdownSchema, awardRowSchema, renderTotals(t), renderBreakdown(b), renderAwardRows(rows)
 limitBreakdown(b: Breakdown, limit: number): BreakdownOutput // adds group_count and shown
@@ -826,6 +858,7 @@ When several callers each want ten requests:
 - `ApplId` and `FiscalYear` are always added to `include_fields`.
 - Parse with Zod schemas that name every field used, in which all but `appl_id` and `fiscal_year` are nullable and optional. A 200 whose body doesn't start as JSON is a maintenance page: `upstream_unavailable`, retried. JSON that is malformed or has another shape is `unexpected_response`, sent once.
 - A redirect is never followed. It, a 404, 405, or 410 means the API moved: `unexpected_response`. A 408 or 425 is retried like a 5xx. Any other 4xx is `upstream_rejected`. A 400 that lists short texts, such as `["Invalid org name"]`, states its reasons, and they go into the message and `stated_reasons`.
+- Upstream text is decoded once on read by `decodeSourceText()` (`services/funding/source-text.ts`): single-pass XML and numeric character references (`&#0;`/`&#x0;` dropped; unknown names, surrogates, and out-of-range code points left intact), lone surrogates turned into `U+FFFD`, Adobe Symbol Encoding PUA (`U+F020–U+F0FF`) plus overrides mapped to Unicode, remaining PUA code points turned into `U+FFFD`, printable Windows-1252 C1 bytes (`U+0080–U+009F`, except `U+0085`) mapped, and remaining control characters dropped while preserving whitespace and line breaks (`\t`, `\n`, `\r`, `\v`, `\f`, `U+0085`). Decoding runs before `pref_terms` `;` splitting, `spending_categories_desc` `; ` splitting, and `cleanProse` line splitting. `inline()` in `markdown-text.ts` calls `collapseWhitespace()` only so echoed caller inputs stay raw.
 - Investigator names are joined from first, middle, and last with single spaces. The source's `full_name` holds double spaces.
 - `meta.properties.URL` arrives as `https:/reporter…`. Restore the missing slash, and return null if it still doesn't parse.
 - Report the sort that was sent, not the source's `sorted_by_relevance`, which reads true even when another sort was honored.
@@ -884,13 +917,14 @@ TypeScript modules under `src/data/`, generated once from the sources below and 
 |:-------|:------|:-----------------|
 | `ics.ts` | `{ code, abbreviation, name \| null, agency \| null, principal }` | The 63 agency/IC pairs seen on 21,000 live rows across 22 fiscal years, plus `RG`/`CSR` and `CIT` from NIH's data-elements document. `principal` is true when the code is its abbreviation's only one, and for `CA` and `HL`. The three `SAMHSA` codes have no principal, and rows spell that agency `SAMSHA`. Leave a missing name null |
 | `agencies.ts` | `{ code, name, amounts }` | `NIH`, `ALLCDC`, `AHRQ`, `FDA`, `ACF`, `HRSA`, `SAMHSA`, `VA`. `amounts` is a sentence on whether rows carry dollar amounts |
-| `activity-codes.ts` | `{ code, title \| null, category \| null, listed }` | NIH's published list of 258 (grants.nih.gov/funding/activity-codes). An empty category becomes null. Add the 41 codes seen on live rows but not listed, with `listed: false` and null text |
+| `activity-codes.ts` | `{ code, title \| null, category \| null, listed }` | NIH's published list of 258 (grants.nih.gov/funding/activity-codes). An empty category becomes null. Add the 137 codes seen on live rows but not listed (395 total), with `listed: false` and null text |
 | `spending-categories.ts` | `{ id, name }` | 349 RCDC ids and names, confirmed on live rows |
 | `funding-mechanisms.ts` | `{ code, name, rowText }` | `RP` Non-SBIR/STTR, `SB` SBIR/STTR, `RC` Research Centers, `OR` Other Research-Related, `TR` Training, Individual, `TI` Training, Institutional, `CO` Construction Grants, `NSRDC` and `SRDC` contracts (NSRDC rows read "R and D Contracts"), `IAA` Interagency Agreements, `IM` Intramural Research, `Other` (covers `OT`, `UK`, `CP`) |
 | `award-types.ts` | `{ code, name }` | `1` New, `2` Competing continuation, `3` Supplement, `4` Extension, `4C` competing, `4N` noncompeting, `5` Noncompeting continuation, `6` Change of organization status, `7` Change of grantee institution, `8` Change of institute, `9` Change of institute on a competing continuation |
 | `organization-types.ts` | `{ code \| null, name }` | Distinct pairs from two samples of live rows, whitespace trimmed, placeholders (`N/A`, `NA`, `Unavailable`) dropped. It also exports what each code stands for (`ORGANIZATION_TYPE_CODES`, `ORGANIZATION_TYPE_BY_CODE`): `10` higher education, `20` research institutes, `30` independent hospitals, `NP` other nonprofits, `FP` for-profits |
 | `departments.ts` | `{ name }` | The 46 values seen, the literal `NONE` included. Drop the null entry |
 | `us-states.ts` | `{ code, name }` | USPS codes: 50 states, DC, and the territories |
+| `countries.ts` | `{ code, name, aliases?, also?, details? }` | 201 entries: NIH RePORTER's on-file uppercase country spellings (all ≤14 characters, including both `SOUTH KOREA` and `KOREA REP OF`), plus ISO 3166-1 countries with zero awards yet so they answer empty instead of `unknown_code`. `SOUTH KOREA` sets `also: ['KOREA REP OF']`. Also exports `UK_CONSTITUENT_NATIONS` (5 names refused with `UNITED KINGDOM` suggested) and `US_TERRITORY_REFUSALS` (5 territories refused pointing to `org_states`) |
 
 ## Server Instructions
 
@@ -911,10 +945,11 @@ With the canvas off, no schema has a `canvas_id`, so the sentence about large se
 | Identifier | Comes from | Goes to |
 |:-----------|:-----------|:--------|
 | Core project number | Search rows, link results | Get project, publication links, `project_nums` in search and analyze |
+| Base contract number | `project_num` on search rows, contract citations | Get project, `project_nums` in search and analyze (full modifications and non-family numbers go to get project alone) |
 | `appl_id` | Search rows, funding history | Get project, for one exact award-year |
 | `profile_id` | Search rows, portfolio candidates and co-investigators | Portfolio, search, analyze |
 | PMID | Publication links, get project | A literature tool, or publication links for the article's other grants |
-| Opportunity number | Search rows | Search and analyze, for everything funded under one announcement |
+| Opportunity number | Search rows | Search and analyze (matches substrings with `*` wildcards; send full numbers) |
 | Study section code | `study_section` on search rows | `study_sections` in search and analyze |
 | `canvas_id` | Analyze funding | Analyze again, describe, query |
 
@@ -936,6 +971,8 @@ With the canvas off, no schema has a `canvas_id`, so the sentence about large se
 14. One full name can total several universities. Read the notice that lists what each value found, and compare with `org_match` "exact" and names copied from rows.
 15. Don't add up portfolios for a group: send the ids to analyze funding in `pi_profile_ids`.
 16. NIH laboratories, organizations outside the US, and many contracts have no organization type. Report the null group beside a university share.
+17. RePORTER carries no termination mark: an earlier `project_end` than a prior award-year planned can also mean a transfer, early renewal, or relinquished grant, and `award_amount` can stay as first awarded.
+18. Read `award_amount_spread` (`p25`/`p75` and `min`/`max`) beside `median_award_amount`, preferring quartiles over `min` alone because about 0.4% of rows carry $1 placeholders.
 
 **Workflows.** Topic → grants → articles. Article → grants → totals for those grants with `project_nums`. A long reference list → `pmids` until `deferred` is empty → totals for the distinct grants. Name → profile → portfolio. A group of investigators → their ids → totals with `pi_profile_ids`. Cohort → totals → SQL, with the canvas paragraph: where `canvas_id` appears, describe before query, how to add slices, and that tables expire with the canvas. Splitting an agency-wide year.
 
@@ -969,7 +1006,7 @@ Cases that must exist, with literal expectations:
 - Only the newest 10,000 publication links of a grant can be read. One cancer center grant has 21,114.
 - Amounts are missing for all HRSA, SAMHSA, and VA rows (75,004 in December 2026), and for part of the early years: 51 of 239 NIH rows in an FY1990 sample, none in FY1999. An older "lifetime" total can be low, and `award_years_without_amount` says by how much.
 - NIH's documentation says only NIH, CDC, FDA, and ACF awards carry costs. AHRQ rows carry amounts too, and HRSA, SAMHSA, and VA rows carry none: `award_amount_range` from 0 matches 0 of 22,036, 0 of 26,126, and 0 of 26,842.
-- Contract numbers have no reliable family, so a contract's history covers its exact number only.
+- Recognized base contract families (`HHSN`/`HHSP` 12-digit, `75N`, and 5-digit `N` contracts) group every modification and award-year; other non-family contract numbers still cover their exact number only, and `project_nums` substring matching on base contracts can bring in off-family rows carrying the base after a `/`, which are noted.
 - A cohort read across NIH's weekly refresh restarts if the total or the resume row changed. An equal number of rows added and removed before the resume row would go unnoticed.
 - A center's subprojects don't always add up to its parent row: in one five-year center they matched in three years and exceeded it in two. Where subprojects stand in for the parent, the total follows the subprojects, and the notice says that it can exceed the center's own award.
 - NIH takes long over rows deep in a broad set. In all of FY2023 (73,788 rows), offset 10,000 took 20 seconds and offset 14,999 more than 60, while offset 14,400 of a 19,480-row set took 3. A cohort is at most 15,000 rows, so totals aren't affected.
@@ -979,7 +1016,6 @@ Cases that must exist, with literal expectations:
 - A name on file with two extra spaces is found by `org_match: "exact"` only when typed that way, as with `LUDWIG INSTITUTE  FOR CANCER RES  LTD` (304 rows). It shows up in `unmatched_values`.
 - A university's contracts can sit in another group of the `organization` breakdown, under a negative id.
 - `is_multiyear: false` is RePORTER's `N`, which some awards paid for several years carry too, and null is common before FY2010.
-- Some contracts on file have a five-digit serial number (`N01HC95160-27-0-1`), so `N01-HC-95160` is filled to `N01HC095160` and may find nothing.
 - Awards are revised in place, so the same query can give a different total next week.
 - Patents and clinical-study links aren't in the public API.
 
@@ -1007,7 +1043,7 @@ Behavior confirmed against the live API in September and December 2026.
 | `project_nums` combines with other filters | 7 core numbers with `fiscal_years` → 79 rows, all theirs |
 | `award_types: ["4"]` covers `4C` and `4N` | 17 and 483 in a page of 500 |
 | `agencies` alone matches the administering IC | NCI FY2024: 9,743. With `is_agency_funding: true`: 9,900. Funding only: 9,708, and NCI is a funder on 500 of 500 sampled |
-| `project_nums` matches prefixes, from the activity code or the institute code, and accepts several numbers | `U19NS1323` → 121 rows; two core numbers → both; `CA240638` and `CA016042` → 4 and 88 award-years |
+| `project_nums` matches substrings (case-insensitive) and accepts several numbers | `U19NS1323` → 121 rows; `272201400008C` finds both `HHSN272201400008C-...` and unprefixed rows; `HHSP233201500115G` also matches `GS-10F-0050L/HHSP233201500115G`; two core numbers → both; `CA240638` and `CA016042` → 4 and 88 award-years |
 | `sub_project_only: true` returns only subprojects, and with `exclude_subprojects: true` nothing | `U19NS132303`: 21 of 26 rows |
 | `multiyear_award_flag` as a criterion is ignored | Flagged awards can be counted only by reading rows |
 | `offset` equal to the total is an empty 200; above it, a 400 naming the total | 424 and 900 on a 424-row set |

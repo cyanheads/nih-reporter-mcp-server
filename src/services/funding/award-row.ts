@@ -6,7 +6,9 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import type { ColumnType } from '@cyanheads/mcp-ts-core/canvas';
+import { contractBaseOf } from '@/mcp-server/tools/project-id.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
+import { collapseWhitespace, decodeSourceText } from './source-text.js';
 
 /** One column of a staged table. */
 export interface Column {
@@ -42,7 +44,7 @@ export const AWARD_YEAR_COLUMNS = [
     type: 'VARCHAR',
     nullable: false,
     description:
-      'What distinct projects are counted by: the core project number for a grant, the full award number for a contract or other award.',
+      'What distinct projects are counted by: the core project number for a grant, the normalized base number for a recognized contract, or the full award number for any other award.',
   },
   {
     name: 'core_project_num',
@@ -394,9 +396,9 @@ export const AWARD_ROW_FIELDS = includeFields([
   'subproject_id',
 ]);
 
-/** A source string on one line, with each run of whitespace as a single space. Blank and missing are null. */
+/** A decoded source string on one line, with each run of whitespace as a single space. Blank and missing are null. */
 export function cleanText(value: string | null | undefined): string | null {
-  return value?.replace(/[\s\u{85}]+/gu, ' ').trim() || null;
+  return value == null ? null : collapseWhitespace(decodeSourceText(value));
 }
 
 /** First, middle, and last name with single spaces, or null when the source has none of them. */
@@ -447,12 +449,12 @@ export function toAwardRow(row: UpstreamProject): AwardRow {
   const organization = row.organization;
   return {
     appl_id: row.appl_id,
-    // Unrelated contracts share a "core" number, so only a grant's stands for one project. A row with no
-    // number to go by is a project of its own.
+    // Unrelated contracts share a "core" number, so grants use core_project_num, recognized contracts use their
+    // normalized base number, and any other award uses its full project_num (or appl_id when neither is recorded).
     project_key:
       coreProjectNum !== null && GRANT_CORE.test(coreProjectNum)
         ? coreProjectNum
-        : (projectNum ?? String(row.appl_id)),
+        : (contractBaseOf(projectNum) ?? projectNum ?? String(row.appl_id)),
     core_project_num: coreProjectNum,
     project_num: projectNum,
     subproject_id: cleanText(row.subproject_id),

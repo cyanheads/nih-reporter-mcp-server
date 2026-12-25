@@ -9,7 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import type { ToolGates } from '@/config/server-config.js';
 import { resolveCodes } from '@/services/codes/code-resolver.js';
-import { cleanText, toAwardRow } from '@/services/funding/award-row.js';
+import { toAwardRow } from '@/services/funding/award-row.js';
 import { profileIdsOn } from '@/services/funding/cohort-reader.js';
 import { createCallBudget } from '@/services/reporter/call-budget.js';
 import { getReporterService, PROJECT_WINDOW } from '@/services/reporter/reporter-service.js';
@@ -19,6 +19,7 @@ import {
   clampedSchema,
   codeResolutionSchema,
   emptyYearsNotice,
+  offFamilyProjectNumsNotice,
   possessiveNotice,
   renderAppliedFilters,
   renderClamped,
@@ -26,16 +27,21 @@ import {
   renderNotice,
   renderUnmatchedValues,
   sharedNamesNotice,
+  sharedOpportunitiesNotice,
+  textSyntaxNotice,
   unmatchedNotice,
   unmatchedValuesSchema,
 } from '../input-notes.js';
 import { type InvestigatorName, nameNotes, parseInvestigatorName } from '../investigator-name.js';
 import { integer, NOT_REPORTED } from '../markdown-text.js';
+import { type SharedOpportunity, sharedOpportunities } from '../opportunity-numbers.js';
 import { blankAsUnset, listWithDefault, optionalText } from '../optional-input.js';
 import { type SharedName, sharedNames } from '../organization-names.js';
 import {
   type AppliedFilter,
   appliedFilters,
+  type OffFamilyProjectNums,
+  offFamilyProjectNums,
   type ProjectFilters,
   projectFilterShape,
   toCriteria,
@@ -44,6 +50,7 @@ import {
   validateFilters,
 } from '../project-filters.js';
 import {
+  OPTIONAL_ROW_FIELD_NAMES,
   OPTIONAL_ROW_FIELDS,
   PROJECT_ROW_FIELDS,
   projectRowSchema,
@@ -89,10 +96,14 @@ interface PageFacts {
   includesSubprojects: boolean;
   isStrict: boolean;
   name: InvestigatorName | undefined;
+  /** Rows matched by substring on `project_nums` that sit outside the requested contract families. */
+  offFamilyProjects: OffFamilyProjectNums | null;
   offset: number;
   rowCount: number;
   /** Values of org_names that several organizations on the page answer to. */
   shared: readonly SharedName[];
+  /** Values of opportunity_numbers that match several numbers or only part of one. */
+  sharedOpportunities: readonly SharedOpportunity[];
   total: number;
   unmatched: UnmatchedValue[];
   /** Fiscal year of each row, or null when the page isn't the whole set. */
@@ -120,9 +131,11 @@ function noticesFor(facts: PageFacts): string[] {
     includesSubprojects,
     isStrict,
     name,
+    offFamilyProjects,
     offset,
     rowCount,
     shared,
+    sharedOpportunities: matchedOpportunities,
     total,
     unmatched,
     yearsHeld,
@@ -138,7 +151,13 @@ function noticesFor(facts: PageFacts): string[] {
       isWholeSet: holdsWholeSet,
       seeAll: 'organization on the rows names them all.',
     }),
+    ...sharedOpportunitiesNotice(matchedOpportunities, {
+      isWholeSet: holdsWholeSet,
+      seeAll: 'opportunity_number on the rows names them all.',
+    }),
+    ...offFamilyProjectNumsNotice(offFamilyProjects, { isWholeSet: holdsWholeSet }),
     ...possessiveNotice(filters),
+    ...textSyntaxNotice(filters),
   );
   if (filters.spending_categories?.length && !includesSubprojects) {
     notices.push(
@@ -181,7 +200,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         .describe(
           'Also return the subprojects of multi-project centers. Set it with spending_categories, which NIH puts on the subprojects and not on the center.',
         ),
-      include: listWithDefault(z.enum(['abstract', 'spending_categories', 'program_officers']), {
+      include: listWithDefault(z.enum(OPTIONAL_ROW_FIELD_NAMES), {
         max: 3,
         defaults: [],
         description: 'Fields to add to each row. They are null unless named here.',
@@ -230,6 +249,11 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         .string()
         .nullable()
         .describe('The same search on the RePORTER site, or null when RePORTER gave no link.'),
+      fields_not_requested: z
+        .array(z.enum(OPTIONAL_ROW_FIELD_NAMES).describe('One optional field.'))
+        .describe(
+          'Optional row fields not named in include, so their values on every row are null rather than unreported by NIH. Empty when all three were requested.',
+        ),
     }),
 
     enrichment: {
@@ -291,9 +315,9 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         reason: 'invalid_identifier',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'A value in project_nums is not a grant number, or holds more than one.',
+        when: 'A value in project_nums is not a grant or base contract number, or holds more than one.',
         recovery:
-          'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+          'Send grant numbers such as R01CA240638 or base contract numbers such as HHSN272201400008C or 75N93019C00051, one to an entry. For a full contract modification number or an appl_id use nihreporter_get_project.',
         thrownBy: 'service',
       },
       {
@@ -329,6 +353,15 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         when: 'text has no one reading, as with an open quote or an operator that joins nothing.',
         recovery:
           'Correct text as this error says and call nihreporter_search_projects again. nihreporter_list_reference topic text_search has the syntax.',
+        thrownBy: 'service',
+      },
+      {
+        reason: 'invalid_filter',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'An entry in org_names or opportunity_numbers holds no letter or digit.',
+        recovery:
+          'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_search_projects again.',
         thrownBy: 'service',
       },
       {
@@ -408,9 +441,10 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         call,
       );
 
+      const awardRows = rows.map(toAwardRow);
       const holdsWholeSet = offset === 0 && rows.length === total;
       const unmatched = holdsWholeSet
-        ? unmatchedValues(filters, rows.map(toAwardRow), profileIdsOn(rows))
+        ? unmatchedValues(filters, awardRows, profileIdsOn(rows))
         : unmatchedValues(filters, null);
       const notices = noticesFor({
         filters,
@@ -418,11 +452,16 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         includesSubprojects: include_subprojects,
         isStrict: sort === 'appl_id',
         name,
+        offFamilyProjects: offFamilyProjectNums(filters, awardRows),
         offset,
         rowCount: rows.length,
         shared: sharedNames(
           filters,
-          rows.map(({ organization }) => cleanText(organization?.org_name)),
+          awardRows.map(({ org_name }) => org_name),
+        ),
+        sharedOpportunities: sharedOpportunities(
+          filters,
+          awardRows.map(({ opportunity_number }) => opportunity_number),
         ),
         total,
         unmatched: unmatched ?? [],
@@ -433,6 +472,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
 
       const reachable = Math.min(total, PROJECT_WINDOW);
       const end = offset + rows.length;
+      const included = new Set(include);
       return {
         projects: rows.map(toProjectRow),
         total,
@@ -444,10 +484,12 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         sort_order: sort === 'relevance' ? 'desc' : sort_order,
         strict_order: sort === 'appl_id',
         search_url: searchUrl,
+        fields_not_requested: OPTIONAL_ROW_FIELD_NAMES.filter((field) => !included.has(field)),
       };
     },
 
     format: ({
+      fields_not_requested,
       limit,
       next_offset,
       offset,
@@ -468,9 +510,11 @@ export function buildSearchProjectsTool(gates: ToolGates) {
           '',
           `**Sort:** ${sort}, ${sort_order}. **Strict order:** ${strict_order ? 'yes' : 'no'}. **On RePORTER:** ${search_url === null ? NOT_REPORTED : markdownLink('the same search', search_url)}`,
           '',
+          `**Fields not requested:** ${fields_not_requested.length === 0 ? 'none' : fields_not_requested.join(', ')}`,
+          '',
           ...(projects.length === 0
             ? ['No award-years on this page.']
-            : projects.flatMap(renderProjectRow)),
+            : projects.flatMap((row) => renderProjectRow(row, fields_not_requested))),
         ].join('\n'),
       },
     ],

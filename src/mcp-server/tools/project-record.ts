@@ -16,6 +16,7 @@ import {
   personName,
   toAwardRow,
 } from '@/services/funding/award-row.js';
+import { collapseWhitespace, decodeSourceText } from '@/services/funding/source-text.js';
 import type { UpstreamProject } from '@/services/reporter/types.js';
 import { awardRowSchema } from './funding-output.js';
 import { blockQuote, inline, LINE_BREAK, NOT_REPORTED, usd, yesNo } from './markdown-text.js';
@@ -253,12 +254,21 @@ export const PROJECT_ROW_FIELDS = includeFields([
   'subproject_id',
 ]);
 
+/** Optional parts of a project row that a search returns only when named in `include`. */
+export const OPTIONAL_ROW_FIELD_NAMES = [
+  'abstract',
+  'spending_categories',
+  'program_officers',
+] as const;
+
+export type OptionalRowField = (typeof OPTIONAL_ROW_FIELD_NAMES)[number];
+
 /** What each part of a project row that is null unless asked for adds to {@link PROJECT_ROW_FIELDS}. */
 export const OPTIONAL_ROW_FIELDS = {
   abstract: includeFields(['abstract_text']),
   spending_categories: includeFields(['spending_categories', 'spending_categories_desc']),
   program_officers: includeFields(['program_officers']),
-} as const satisfies Partial<Record<keyof ProjectRow, readonly string[]>>;
+} as const satisfies Record<OptionalRowField, readonly string[]>;
 
 /** The `include_fields` of a full record. */
 export const PROJECT_RECORD_FIELDS: readonly string[] = [
@@ -286,7 +296,7 @@ export function toProjectRow(row: UpstreamProject): ProjectRow {
     core_project_num: awardRow.core_project_num,
     subproject_id: awardRow.subproject_id,
     fiscal_year: awardRow.fiscal_year,
-    title: cleanText(row.project_title),
+    title: awardRow.title,
     investigators: mapList(row.principal_investigators, (person) => ({
       name: personName(person),
       profile_id: person.profile_id ?? null,
@@ -323,7 +333,10 @@ export function toProjectRow(row: UpstreamProject): ProjectRow {
 
 /** Maps one NIH row read with {@link PROJECT_RECORD_FIELDS}. */
 export function toProjectRecord(row: UpstreamProject): ProjectRecord {
-  const terms = row.pref_terms?.split(';').map(cleanText);
+  const terms =
+    row.pref_terms == null
+      ? undefined
+      : decodeSourceText(row.pref_terms).split(';').map(collapseWhitespace);
   return {
     ...toProjectRow(row),
     public_health_relevance: cleanProse(row.phr_text),
@@ -385,27 +398,34 @@ function organizationOf(row: UpstreamProject, awardRow: AwardRow): ProjectRow['o
  * spaces within a line are collapsed, those around it dropped, and blank lines in a row become one.
  */
 function cleanProse(value: string | null | undefined): string | null {
-  const lines = value?.split(LINE_BREAK).map((line) => cleanText(line) ?? '');
-  const text = lines?.join('\n').replace(/\n{3,}/g, '\n\n');
-  return text?.trim() || null;
+  if (value == null) return null;
+  const lines = decodeSourceText(value)
+    .split(LINE_BREAK)
+    .map((line) => collapseWhitespace(line) ?? '');
+  const text = lines.join('\n').replace(/\n{3,}/g, '\n\n');
+  return text.trim() || null;
 }
 
 /** Names come from the bundled table first, since the source's own list is matched to the ids by position alone. */
 function spendingCategories(row: UpstreamProject): ProjectRow['spending_categories'] {
-  const names = row.spending_categories_desc?.split('; ') ?? [];
+  const names =
+    row.spending_categories_desc == null
+      ? []
+      : decodeSourceText(row.spending_categories_desc).split('; ');
   const aligned = names.length === row.spending_categories?.length;
   return mapList(row.spending_categories, (id, index) => ({
     id,
-    name: SPENDING_CATEGORY_BY_ID.get(id)?.name ?? (aligned ? cleanText(names[index]) : null),
+    name:
+      SPENDING_CATEGORY_BY_ID.get(id)?.name ?? (aligned ? collapseWhitespace(names[index]) : null),
   }));
 }
 
-/** A null in a field a search returns only on request, where the row can't tell which reason applies. */
-const NOT_REQUESTED = `not requested or ${NOT_REPORTED}`;
-
 /** A project row as a heading and a list, ending with a blank line. */
-export function renderProjectRow(row: ProjectRow): string[] {
-  return [...headLines(row), ...bodyLines(row, NOT_REQUESTED)];
+export function renderProjectRow(
+  row: ProjectRow,
+  fieldsNotRequested: readonly OptionalRowField[] = [],
+): string[] {
+  return [...headLines(row), ...bodyLines(row, new Set(fieldsNotRequested))];
 }
 
 /** A full record as a heading and a list, ending with a blank line. */
@@ -417,8 +437,8 @@ export function renderProjectRecord(record: ProjectRecord): string[] {
     `- **Award notice:** ${inline(record.award_notice_date)} · **Added to RePORTER:** ${inline(record.date_added)}`,
     `- **Congressional district:** ${inline(record.congressional_district)} · **Assistance listing:** ${inline(record.assistance_listing)}`,
     `- **Preferred terms:** ${list(record.preferred_terms, inline)}`,
-    ...bodyLines(record, NOT_REPORTED),
-    ...prose('Public health relevance', record.public_health_relevance, NOT_REPORTED),
+    ...bodyLines(record),
+    ...prose('Public health relevance', record.public_health_relevance),
   ];
 }
 
@@ -428,7 +448,7 @@ function headLines(row: ProjectRow): string[] {
     `### ${row.title === null ? `Title ${NOT_REPORTED}` : inline(row.title)}`,
     '',
     `- **Award number:** ${inline(row.project_num)} · **Core project number:** ${inline(row.core_project_num)} · **appl_id:** ${row.appl_id} · **Subproject id:** ${inline(row.subproject_id)}`,
-    `- **Fiscal year:** ${row.fiscal_year} · **Award amount:** ${usd(row.award_amount)} · **Multiyear award:** ${yesNo(row.is_multiyear)} · **Active:** ${yesNo(row.is_active)}`,
+    `- **Fiscal year:** ${row.fiscal_year} · **Award amount:** ${usd(row.award_amount)} · **Multiyear award:** ${yesNo(row.is_multiyear)} · **Budget period active:** ${yesNo(row.is_active)}`,
     `- **Activity code:** ${inline(row.activity_code)} · **Award type:** ${inline(row.award_type)} · **Funding mechanism:** ${inline(row.funding_mechanism)}`,
     `- **Investigators:** ${list(row.investigators, renderInvestigator)}`,
     org === null
@@ -441,13 +461,22 @@ function headLines(row: ProjectRow): string[] {
   ];
 }
 
-/** What a search returns only on request. `missing` is what a null in it reads as. */
-function bodyLines(row: ProjectRow, missing: string): string[] {
+/** Optional search fields: always rendered on full records, omitted on search rows when unrequested and null. */
+function bodyLines(row: ProjectRow, omitted: ReadonlySet<OptionalRowField> = new Set()): string[] {
+  const showCategories = !(omitted.has('spending_categories') && row.spending_categories === null);
+  const showOfficers = !(omitted.has('program_officers') && row.program_officers === null);
+  const showAbstract = !(omitted.has('abstract') && row.abstract === null);
   return [
-    `- **Spending categories:** ${list(row.spending_categories, ({ id, name }) => `${inline(name)} (id ${id})`, missing)}`,
-    `- **Program officers:** ${list(row.program_officers, ({ name }) => inline(name), missing)}`,
+    ...(showCategories
+      ? [
+          `- **Spending categories:** ${list(row.spending_categories, ({ id, name }) => `${inline(name)} (id ${id})`)}`,
+        ]
+      : []),
+    ...(showOfficers
+      ? [`- **Program officers:** ${list(row.program_officers, ({ name }) => inline(name))}`]
+      : []),
     '',
-    ...prose('Abstract', row.abstract, missing),
+    ...(showAbstract ? prose('Abstract', row.abstract) : []),
   ];
 }
 
@@ -459,18 +488,14 @@ function renderFunder(funder: NonNullable<ProjectRecord['funding_ics']>[number])
   return `${inline(funder.abbreviation)} (name ${inline(funder.name)}, fiscal year ${funder.fiscal_year ?? NOT_REPORTED}) ${usd(funder.total_cost)}`;
 }
 
-function list<T>(
-  items: readonly T[] | null,
-  render: (item: T) => string,
-  missing = NOT_REPORTED,
-): string {
-  if (items === null) return missing;
+function list<T>(items: readonly T[] | null, render: (item: T) => string): string {
+  if (items === null) return NOT_REPORTED;
   return items.length === 0 ? 'none' : items.map(render).join('; ');
 }
 
 /** Applicant-written text under its label, quoted so that nothing in it reads as this server's own words. */
-function prose(label: string, text: string | null, missing: string): string[] {
+function prose(label: string, text: string | null): string[] {
   return text === null
-    ? [`**${label}:** ${missing}`, '']
+    ? [`**${label}:** ${NOT_REPORTED}`, '']
     : [`**${label}** (written by the applicant):`, '', ...blockQuote(text), ''];
 }

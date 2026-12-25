@@ -60,13 +60,11 @@ const PROJECT_RULES: Record<string, Rule<SourceProject>> = {
   pi_names: (row, names: NameParts[]) => names.some((name) => isNamed(row, name)),
   pi_profile_ids: (row, ids: number[]) =>
     (row.principal_investigators ?? []).some(({ profile_id }) => ids.includes(profile_id ?? 0)),
-  // By prefix, from the start of the number or from its institute code, as on file: a number stored with a
-  // space inside isn't found by its whole number typed without.
+  // Substring match against the project or core number as stored on file: a number stored with a space
+  // inside isn't found by its whole number typed without, and a base can match after a prefix or slash.
   project_nums: (row, numbers: string[]) =>
     numbers.some((number) =>
-      [row.project_num, row.core_project_num, row.core_project_num?.slice(3)].some((held) =>
-        held?.startsWith(number),
-      ),
+      [row.project_num, row.core_project_num].some((held) => held?.includes(number)),
     ),
   sub_project_only: (row, isOnly: boolean) => !isOnly || row.subproject_id !== null,
   // It orders the rows and leaves none out.

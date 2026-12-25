@@ -196,7 +196,7 @@ describe.each(OUTPUTS)('$output', ({ value: full, textOf, accepts }) => {
   it('tells $0 and an ended award from missing values', () => {
     const text = textOf({ ...full, award_amount: 0, is_active: false });
     expect(text).toMatch(/\$0(?![\d,.])/);
-    expect(text).toMatch(/Active:\*\* no\b/);
+    expect(text).toMatch(/\*\*Budget period active:\*\* no\b/);
     expect(text).not.toContain('not reported');
   });
 });
@@ -210,7 +210,7 @@ describe('labels', () => {
     'Fiscal year': '2023',
     'Award amount': '$1,234,567',
     'Multiyear award': 'no',
-    Active: 'yes',
+    'Budget period active': 'yes',
     'Activity code': 'P30',
     'Award type': '5',
     'Funding mechanism': 'Research Centers',
@@ -273,14 +273,48 @@ describe('the emptiest award-year', () => {
     expect(text).not.toMatch(/\bnull\b|undefined|NaN|\$0/);
   });
 
-  it('allows in a search row that abstract, categories, and officers may not have been asked for', () => {
-    const notAsked = 'not requested or not reported';
+  it('reads requested null optional fields as not reported, never not requested', () => {
     const row = renderProjectRow(toProjectRow(EMPTY)).join('\n');
-    expect(countOf(row, notAsked)).toBe(3);
+    expect(row).not.toContain('not requested');
     for (const label of ['Abstract', 'Spending categories', 'Program officers']) {
-      expect(row).toContain(`**${label}:** ${notAsked}`);
+      expect(row).toContain(`**${label}:** not reported`);
     }
-    // A full record always asks, so there a null has only one reading.
     expect(renderProjectRecord(toProjectRecord(EMPTY)).join('\n')).not.toContain('not requested');
+  });
+
+  it('omits unrequested optional fields when null and keeps a single trailing blank line', () => {
+    const omitted = ['abstract', 'spending_categories', 'program_officers'] as const;
+    const lines = renderProjectRow(toProjectRow(EMPTY), omitted);
+    const text = lines.join('\n');
+    expect(lines.at(-1)).toBe('');
+    expect(lines.at(-2)).not.toBe('');
+    expect(countOf(text, 'not reported')).toBe(21);
+    expect(text).toContain('**Budget period active:** not reported');
+    for (const label of ['Abstract', 'Spending categories', 'Program officers']) {
+      expect(text).not.toContain(`**${label}:**`);
+    }
+  });
+
+  it('omits only the unrequested subset when some optional fields were requested', () => {
+    const lines = renderProjectRow(toProjectRow(EMPTY), [
+      'spending_categories',
+      'program_officers',
+    ]);
+    const text = lines.join('\n');
+    expect(lines.at(-1)).toBe('');
+    expect(text).not.toContain('**Spending categories:**');
+    expect(text).not.toContain('**Program officers:**');
+    expect(text).toContain('**Abstract:** not reported');
+  });
+
+  it('still renders non-null optional fields even when named in fieldsNotRequested', () => {
+    const text = renderProjectRow(FULL_ROW, [
+      'abstract',
+      'spending_categories',
+      'program_officers',
+    ]).join('\n');
+    expect(text).toContain('**Spending categories:** Cancer (id 132); Genetics (id 276)');
+    expect(text).toContain('**Program officers:** Ruskina E Vantorrel; Maelo Ostrowhip');
+    expect(text).toMatch(/\*\*Abstract\*\*.*applicant/);
   });
 });

@@ -42,7 +42,7 @@ const BY_INPUT = [
   {
     reason: 'invalid_identifier',
     code: ValidationError,
-    input: { project_nums: ['HHSN261201500003I'] },
+    input: { project_nums: ['233-03-0034-10'] },
   },
   {
     reason: 'ambiguous_identifier',
@@ -51,6 +51,11 @@ const BY_INPUT = [
   },
   { reason: 'conflicting_filters', code: ValidationError, input: { active_only: true, ...FY2024 } },
   { reason: 'invalid_text', code: ValidationError, input: { text: 'tidal NOT marsh' } },
+  {
+    reason: 'invalid_filter',
+    code: ValidationError,
+    input: { opportunity_numbers: ['***'] },
+  },
   {
     reason: 'invalid_range',
     code: ValidationError,
@@ -189,13 +194,19 @@ describe.each(MODES)('$mode', ({ canvasEnabled, clampLimits }) => {
       reason: 'invalid_identifier',
       input: { project_nums: ['R01CA900001 R01CA900002'] },
       recovery:
-        'Send grant numbers such as R01CA240638, one to an entry. For a contract number or an appl_id use nihreporter_get_project.',
+        'Send grant numbers such as R01CA240638 or base contract numbers such as HHSN272201400008C or 75N93019C00051, one to an entry. For a full contract modification number or an appl_id use nihreporter_get_project.',
     },
     {
       reason: 'ambiguous_identifier',
       input: { project_nums: ['CA001001'] },
       recovery:
         'Put the grant you mean in its place, or every grant this error lists, and call nihreporter_analyze_funding again. nihreporter_get_project with the short number shows what each one is.',
+    },
+    {
+      reason: 'invalid_filter',
+      input: { org_names: ['*'] },
+      recovery:
+        'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_analyze_funding again.',
     },
   ])('says the way out of $reason', async ({ input, reason, recovery }) => {
     const { data, message, text } = await failureOf(tools.analyze, input);
