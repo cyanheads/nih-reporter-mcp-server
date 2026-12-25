@@ -4,7 +4,7 @@
  */
 
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { cleanText } from '@/services/funding/award-row.js';
+import { collapseWhitespace } from '@/services/funding/source-text.js';
 
 /** What a null reads as in `content[]`. */
 export const NOT_REPORTED = 'not reported';
@@ -29,7 +29,7 @@ const DOLLARS = new Intl.NumberFormat('en-US', {
 
 /** `value` escaped on one line, with each run of whitespace as a single space, or "not reported" when it is null or blank. */
 export function inline(value: string | null | undefined): string {
-  const line = cleanText(value);
+  const line = collapseWhitespace(value);
   return line ? escapeMarkdownInline(line) : NOT_REPORTED;
 }
 

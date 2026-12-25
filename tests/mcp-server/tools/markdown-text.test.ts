@@ -35,6 +35,13 @@ describe.each([
       expect(write(text)).toBe(text);
     }
   });
+
+  it('never decodes entities or private-use characters in echoed caller text', () => {
+    for (const raw of ['&lt;5%', '5&#61549;g', 'TNF\uf061', '\x91quoted\x92']) {
+      expect(readBack(write(raw))).toBe(raw);
+    }
+    expect(write('one\u0085two')).toBe('one two');
+  });
 });
 
 describe('cell', () => {
