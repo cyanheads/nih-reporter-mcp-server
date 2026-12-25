@@ -7,6 +7,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import {
+  type AwardAmountSpread,
   type Breakdown,
   DIMENSIONS,
   type FundingGroup,
@@ -14,6 +15,24 @@ import {
 } from '@/services/funding/aggregate-awards.js';
 import { AWARD_YEAR_COLUMNS, type AwardYear, type Column } from '@/services/funding/award-row.js';
 import { cell, NOT_REPORTED, table, usd } from './markdown-text.js';
+
+const awardAmountSpreadSchema = z
+  .object({
+    min: z.number().describe('Lowest published award amount per award-year in nominal US dollars.'),
+    p25: z
+      .number()
+      .describe('25th percentile of published award amounts per award-year in nominal US dollars.'),
+    p75: z
+      .number()
+      .describe('75th percentile of published award amounts per award-year in nominal US dollars.'),
+    max: z
+      .number()
+      .describe('Highest published award amount per award-year in nominal US dollars.'),
+  })
+  .nullable()
+  .describe(
+    'Spread of published amounts per award-year (lowest, 25th percentile, 75th percentile, highest) in nominal US dollars, or null when there is none.',
+  ) satisfies z.ZodType<AwardAmountSpread | null>;
 
 export const fundingTotalsSchema = z.object({
   award_years: z
@@ -45,6 +64,7 @@ export const fundingTotalsSchema = z.object({
     .describe(
       'Median published amount per award-year, not per project, in nominal US dollars, or null when there is none.',
     ),
+  award_amount_spread: awardAmountSpreadSchema,
   multiyear_award_years: z
     .number()
     .int()
@@ -121,6 +141,9 @@ export const fundingGroupSchema = z
       .describe(
         "Median of the group's published amounts per award-year in nominal US dollars, or null when it has none.",
       ),
+    award_amount_spread: awardAmountSpreadSchema.describe(
+      "Spread of the group's published amounts per award-year (lowest, 25th percentile, 75th percentile, highest) in nominal US dollars, or null when it has none.",
+    ),
     multiyear_award_years: z
       .number()
       .int()
@@ -205,6 +228,7 @@ export function renderTotals(totals: FundingTotals): string[] {
     `- **Total award amount:** ${usd(totals.total_award_amount)}`,
     `- **Award-years without a published amount:** ${totals.award_years_without_amount}`,
     `- **Median amount per award-year:** ${usd(totals.median_award_amount)}`,
+    `- **Award amount spread:** ${renderSpread(totals.award_amount_spread)}`,
     `- **Multiyear award-years:** ${totals.multiyear_award_years ?? NOT_REPORTED}`,
     `- **Multiyear award amount:** ${usd(totals.multiyear_award_amount)}`,
     `- **Award-years with no multiyear flag:** ${totals.multiyear_unknown_award_years}`,
@@ -212,6 +236,11 @@ export function renderTotals(totals: FundingTotals): string[] {
     `- **Active award amount:** ${usd(totals.active_award_amount)}`,
     '',
   ];
+}
+
+function renderSpread(spread: AwardAmountSpread | null): string {
+  if (spread === null) return NOT_REPORTED;
+  return `25th to 75th percentile ${usd(spread.p25)} to ${usd(spread.p75)}; lowest to highest ${usd(spread.min)} to ${usd(spread.max)}`;
 }
 
 /** A breakdown as a table under a line that says how much of it is shown. */
@@ -232,6 +261,8 @@ export function renderBreakdown(breakdown: BreakdownOutput): string[] {
         'Without amount',
         'Total amount',
         'Median amount',
+        '25th to 75th percentile',
+        'Lowest to highest',
         'Multiyear award-years',
         'Multiyear amount',
       ],
@@ -243,6 +274,12 @@ export function renderBreakdown(breakdown: BreakdownOutput): string[] {
         String(group.award_years_without_amount),
         usd(group.total_award_amount),
         usd(group.median_award_amount),
+        group.award_amount_spread === null
+          ? NOT_REPORTED
+          : `${usd(group.award_amount_spread.p25)} to ${usd(group.award_amount_spread.p75)}`,
+        group.award_amount_spread === null
+          ? NOT_REPORTED
+          : `${usd(group.award_amount_spread.min)} to ${usd(group.award_amount_spread.max)}`,
         String(group.multiyear_award_years ?? NOT_REPORTED),
         usd(group.multiyear_award_amount),
       ]),

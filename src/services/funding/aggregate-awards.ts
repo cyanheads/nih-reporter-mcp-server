@@ -41,10 +41,19 @@ interface MultiyearFigures {
   multiyear_award_years: number | null;
 }
 
+/** Spread of published amounts per award-year in nominal US dollars (R type 7 linear interpolation). */
+export interface AwardAmountSpread {
+  max: number;
+  min: number;
+  p25: number;
+  p75: number;
+}
+
 /** Figures over a whole set of award-years. An amount is null, never 0, when no row carries one. */
 export interface FundingTotals extends MultiyearFigures {
   active_award_amount: number | null;
   active_award_years: number;
+  award_amount_spread: AwardAmountSpread | null;
   award_years: number;
   award_years_without_amount: number;
   first_fiscal_year: number | null;
@@ -59,6 +68,7 @@ export interface FundingTotals extends MultiyearFigures {
 
 /** The award-years that share one value of a dimension. A null `key` holds the rows with no value. */
 export interface FundingGroup extends MultiyearFigures {
+  award_amount_spread: AwardAmountSpread | null;
   award_years: number;
   award_years_without_amount: number;
   key: string | null;
@@ -187,7 +197,7 @@ function countedRows(rows: readonly AwardRow[]): AwardRow[] {
 
 function totalsOf(rows: readonly AwardRow[]): FundingTotals {
   const active = rows.filter((row) => row.is_active === true);
-  const amounts = publishedAmounts(rows);
+  const amounts = publishedAmounts(rows).sort((a, b) => a - b);
   const years = rows.map((row) => row.fiscal_year).sort((a, b) => a - b);
   return {
     award_years: rows.length,
@@ -196,6 +206,7 @@ function totalsOf(rows: readonly AwardRow[]): FundingTotals {
     total_award_amount: sum(amounts),
     award_years_without_amount: rows.length - amounts.length,
     median_award_amount: median(amounts),
+    award_amount_spread: spreadOf(amounts),
     ...multiyearFigures(rows),
     multiyear_unknown_award_years: rows.filter((row) => row.is_multiyear === null).length,
     active_award_years: active.length,
@@ -229,7 +240,7 @@ function groupsOf(rows: readonly AwardRow[], dimension: Dimension): FundingGroup
   }
 
   const groups = Array.from(tallies, ([key, { label, projects, shares }]) => {
-    const amounts = publishedAmounts(shares);
+    const amounts = publishedAmounts(shares).sort((a, b) => a - b);
     return {
       key,
       label,
@@ -238,6 +249,7 @@ function groupsOf(rows: readonly AwardRow[], dimension: Dimension): FundingGroup
       award_years_without_amount: shares.length - amounts.length,
       total_award_amount: sum(amounts),
       median_award_amount: median(amounts),
+      award_amount_spread: spreadOf(amounts),
       ...multiyearFigures(shares),
     };
   });
@@ -305,11 +317,29 @@ function sum(amounts: readonly number[]): number | null {
   return amounts.length === 0 ? null : amounts.reduce((total, amount) => total + amount, 0);
 }
 
-function median(amounts: readonly number[]): number | null {
-  const sorted = [...amounts].sort((a, b) => a - b);
-  const upper = sorted[Math.floor(sorted.length / 2)];
-  const lower = sorted[Math.floor((sorted.length - 1) / 2)];
-  return upper === undefined || lower === undefined ? null : (lower + upper) / 2;
+function quantile(sorted: readonly number[], p: number): number {
+  const pos = p * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  const lower = sorted[lo] as number;
+  const upper = sorted[hi] as number;
+  return lo === hi ? lower : lower + (pos - lo) * (upper - lower);
+}
+
+function median(sorted: readonly number[]): number | null {
+  return sorted.length === 0 ? null : quantile(sorted, 0.5);
+}
+
+function spreadOf(sorted: readonly number[]): AwardAmountSpread | null {
+  const min = sorted[0];
+  const max = sorted.at(-1);
+  if (min === undefined || max === undefined) return null;
+  return {
+    min,
+    p25: quantile(sorted, 0.25),
+    p75: quantile(sorted, 0.75),
+    max,
+  };
 }
 
 /** Largest first, nulls last. */

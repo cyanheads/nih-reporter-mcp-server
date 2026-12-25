@@ -167,6 +167,7 @@ describe('the union of cohorts', () => {
     expect(staged?.combined_totals).toEqual({
       active_award_amount: 150,
       active_award_years: 4,
+      award_amount_spread: { min: 10, p25: 17.5, p75: 50, max: 80 },
       award_years: 4,
       award_years_without_amount: 0,
       first_fiscal_year: 2023,
@@ -651,6 +652,7 @@ describe('a cohort with nothing to add up', () => {
     expect(answer.totals).toEqual({
       active_award_amount: null,
       active_award_years: 0,
+      award_amount_spread: null,
       award_years: 0,
       award_years_without_amount: 0,
       first_fiscal_year: null,

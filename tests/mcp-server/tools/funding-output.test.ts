@@ -41,6 +41,7 @@ const EMPTY_ROW = toAwardRow({ appl_id: 10_990_078, fiscal_year: 1990 });
 const FULL_TOTALS: FundingTotals = {
   active_award_amount: 2_345_678,
   active_award_years: 11,
+  award_amount_spread: { min: 1_234, p25: 123_456, p75: 456_789.5, max: 987_654 },
   award_years: 41,
   award_years_without_amount: 3,
   first_fiscal_year: 1998,
@@ -57,6 +58,7 @@ const FULL_TOTALS: FundingTotals = {
 const EMPTY_TOTALS = aggregateAwards([], []).totals;
 
 const group = (key: string | null, overrides: Partial<FundingGroup> = {}): FundingGroup => ({
+  award_amount_spread: { min: 100, p25: 100, p75: 100, max: 100 },
   award_years: 1,
   award_years_without_amount: 0,
   key,
@@ -89,6 +91,7 @@ describe('totals schema', () => {
     );
     expect(nullable.sort()).toEqual([
       'active_award_amount',
+      'award_amount_spread',
       'first_fiscal_year',
       'last_fiscal_year',
       'median_award_amount',
@@ -235,9 +238,12 @@ describe('limitBreakdown', () => {
 
 describe('renderTotals', () => {
   it('carries every figure under its own label', () => {
-    expect(labelledValues(textOf(renderTotals(FULL_TOTALS)))).toEqual({
+    const lines = renderTotals(FULL_TOTALS);
+    expect(labelledValues(textOf(lines))).toEqual({
       'Active award amount': '$2,345,678',
       'Active award-years': '11',
+      'Award amount spread':
+        '25th to 75th percentile $123,456 to $456,789.50; lowest to highest $1,234 to $987,654',
       'Award-years': '41, of which subprojects counted in place of a parent award: 7',
       'Award-years without a published amount': '3',
       'Award-years with no multiyear flag': '13',
@@ -248,11 +254,15 @@ describe('renderTotals', () => {
       Projects: '29',
       'Total award amount': '$12,345,678',
     });
+    const medianIndex = lines.findIndex((line) => line.startsWith('- **Median amount'));
+    expect(lines[medianIndex + 1]).toBe(
+      '- **Award amount spread:** 25th to 75th percentile $123,456 to $456,789.50; lowest to highest $1,234 to $987,654',
+    );
   });
 
   it('says of an empty set that its money, years, and multi-year awards are not reported, never $0', () => {
     const text = textOf(renderTotals(EMPTY_TOTALS));
-    expect(countOf(text, 'not reported')).toBe(7);
+    expect(countOf(text, 'not reported')).toBe(8);
     expect(text).not.toContain('$');
     expect(text).not.toMatch(/null|undefined|NaN/);
   });
@@ -274,6 +284,7 @@ describe('renderBreakdown', () => {
     group_count: 63,
     groups: [
       {
+        award_amount_spread: { min: 1_234, p25: 123_456, p75: 456_789.5, max: 987_654 },
         award_years: 41,
         award_years_without_amount: 3,
         key: 'NCI',
@@ -285,6 +296,7 @@ describe('renderBreakdown', () => {
         total_award_amount: 12_345_678,
       },
       {
+        award_amount_spread: null,
         award_years: 17,
         award_years_without_amount: 17,
         key: null,
@@ -310,10 +322,12 @@ describe('renderBreakdown', () => {
       'Without amount',
       'Total amount',
       'Median amount',
+      '25th to 75th percentile',
+      'Lowest to highest',
       'Multiyear award-years',
       'Multiyear amount',
     ]);
-    expect(rule).toMatch(/^\|(?: -+ \|){9}$/);
+    expect(rule).toMatch(/^\|(?: -+ \|){11}$/);
     expect(cellsOf(first ?? '')).toEqual([
       'NCI',
       'National Cancer Institute',
@@ -322,6 +336,8 @@ describe('renderBreakdown', () => {
       '3',
       '$12,345,678',
       '$234,567.50',
+      '$123,456 to $456,789.50',
+      '$1,234 to $987,654',
       '5',
       '$3,456,789',
     ]);
@@ -332,6 +348,8 @@ describe('renderBreakdown', () => {
       '17',
       '13',
       '17',
+      'not reported',
+      'not reported',
       'not reported',
       'not reported',
       'not reported',
@@ -370,6 +388,8 @@ describe('renderBreakdown', () => {
       '0',
       '$100',
       '$100',
+      '$100 to $100',
+      '$100 to $100',
       '0',
       'not reported',
     ]);
@@ -380,7 +400,9 @@ describe('renderBreakdown', () => {
     const lines = renderBreakdown(
       limitBreakdown(breakdownOf('organization', group('1', { label })), 25),
     );
-    expect(lines).toContain('| 1 | one \\| two | 1 | 1 | 0 | $100 | $100 | 0 | not reported |');
+    expect(lines).toContain(
+      '| 1 | one \\| two | 1 | 1 | 0 | $100 | $100 | $100 to $100 | $100 to $100 | 0 | not reported |',
+    );
   });
 });
 

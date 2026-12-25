@@ -166,4 +166,25 @@ describe('aggregateAwards, for any rows', () => {
       }),
     );
   });
+
+  it('orders award_amount_spread around the median in totals and every group', () => {
+    fc.assert(
+      fc.property(anyRows, (rows) => {
+        const { breakdowns, totals } = aggregateAwards(rows, DIMENSIONS);
+        const figures = [totals, ...breakdowns.flatMap(({ groups }) => groups)];
+        for (const figure of figures) {
+          if (figure.median_award_amount === null) {
+            expect(figure.award_amount_spread).toBeNull();
+          } else {
+            expect(figure.award_amount_spread).not.toBeNull();
+            const { min, p25, p75, max } = figure.award_amount_spread!;
+            expect(min).toBeLessThanOrEqual(p25);
+            expect(p25).toBeLessThanOrEqual(figure.median_award_amount);
+            expect(figure.median_award_amount).toBeLessThanOrEqual(p75);
+            expect(p75).toBeLessThanOrEqual(max);
+          }
+        }
+      }),
+    );
+  });
 });

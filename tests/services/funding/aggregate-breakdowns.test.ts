@@ -165,6 +165,7 @@ describe('dimensions', () => {
           dimension,
           groups: [
             {
+              award_amount_spread: { min: 120_000, p25: 165_000, p75: 255_000, max: 300_000 },
               award_years: 3,
               award_years_without_amount: 1,
               key,
@@ -176,6 +177,7 @@ describe('dimensions', () => {
               total_award_amount: 420_000,
             },
             {
+              award_amount_spread: { min: 50_000, p25: 50_000, p75: 50_000, max: 50_000 },
               award_years: 1,
               award_years_without_amount: 0,
               key: null,
@@ -455,6 +457,7 @@ describe('funding_ic', () => {
         dimension: 'funding_ic',
         groups: [
           {
+            award_amount_spread: { min: 300_000, p25: 300_000, p75: 300_000, max: 300_000 },
             award_years: 1,
             award_years_without_amount: 0,
             key: 'NCI',
@@ -466,6 +469,7 @@ describe('funding_ic', () => {
             total_award_amount: 300_000,
           },
           {
+            award_amount_spread: { min: 150_000, p25: 150_000, p75: 150_000, max: 150_000 },
             award_years: 1,
             award_years_without_amount: 0,
             key: 'NIA',
@@ -483,6 +487,7 @@ describe('funding_ic', () => {
         dimension: 'administering_ic',
         groups: [
           {
+            award_amount_spread: { min: 450_000, p25: 450_000, p75: 450_000, max: 450_000 },
             award_years: 1,
             award_years_without_amount: 0,
             key: 'NCI',
@@ -523,6 +528,7 @@ describe('funding_ic', () => {
     const rows = [funded(1, 70_000, null), funded(2, 30_000, []), funded(3, null, null)];
     expect(groupsBy('funding_ic', rows)).toEqual([
       {
+        award_amount_spread: { min: 30_000, p25: 40_000, p75: 60_000, max: 70_000 },
         award_years: 3,
         award_years_without_amount: 1,
         key: null,
