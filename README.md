@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nih-reporter-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nih-reporter-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nih-reporter-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nih-reporter-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nih-reporter-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nih-reporter-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -56,22 +56,23 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 | Topic | `text`, `text_operator`, `text_fields`, `spending_categories`, `match_all_categories` |
 | Time | `fiscal_years` or `active_only`, not both; `date_filters` |
 | Agency | `agencies` (`NCI`, `CDC`, `VA`), `agency_role` |
-| Kind of award | `activity_codes` (`R01`, `K99`), `award_types`, `funding_mechanisms` |
+| Kind of award | `activity_codes` (`R01`, `K99`), `award_types`, `funding_mechanisms`, `multiyear_only` |
 | Amount | `award_amount_min`, `award_amount_max` |
 | Review | `study_sections` (`CIDH`), `opportunity_numbers` (`PA-20-185`) |
 | Organization | `org_names`, `org_match`, `organization_types`, `departments`, `org_states`, `org_countries` |
 | Known grants, base contracts, or people | `project_nums`, `pi_profile_ids` |
 
-- `text` looks in titles, abstracts, and NIH's indexed terms; by default all its words have to be in the same one. Double quotes make a phrase, and `text_operator` is `and` (default), `or`, or `advanced` for AND, OR, NOT, and parentheses
+- `text` looks in titles, abstracts, and NIH's indexed terms. By default all its words have to be in the same one. Double quotes make a phrase, and `text_operator` is `and` (default), `or`, or `advanced` for AND, OR, NOT, and parentheses. If a lowercase or mixed-case `not` or `or` would change the query, a notice explains which word was ignored
 - Singular and plural, accents, and a final `'s` are different words: `Parkinson's` doesn't find `Parkinson`. `*` and `?` aren't wildcards, and a leading `-` or `!` doesn't exclude a word (use `NOT` with `text_operator: "advanced"`)
 - `org_names` matches words of a name, so `Washington University` also finds the University of Washington. `org_match: "exact"` needs the whole name
-- `opportunity_numbers` matches case-insensitive substrings with `*` wildcards, so send full numbers; spaces inside one number are joined with hyphens and space-separated whole numbers are split
+- `opportunity_numbers` matches case-insensitive substrings with `*` wildcards. Send full numbers in separate entries. The server also reads `PAR 21-035` and `RFA-CA-21-001 and RFA-CA-21-002`. Check `code_resolution` for what went to NIH
+- `date_filters` includes the entire last day. Use `award_notice` for the notice date or `date_added` for when a record entered RePORTER
 - `agencies` matches the institute that runs an award. With `agency_role: "funding"` it matches any that paid into it
 
 ### `nihreporter_search_projects` <sub>tool</sub>
 
 - Takes the filters above and `pi_name`, at least one of them. A row is one award in one fiscal year, so a grant has a row for each year it was funded and another for each supplement
-- Rows carry the title, investigators with their `profile_id`, organization, institute, amount, dates, study section, and RePORTER link. `include` adds `abstract`, `spending_categories`, or `program_officers`
+- Rows carry the title, investigators with their `profile_id`, organization, institute, amount, `award_notice_date`, `date_added`, project and budget dates, study section, and RePORTER link. `include` adds `abstract`, `spending_categories`, or `program_officers`
 - `limit` up to 500 (default 10), paged with `offset` through the first 15,000 rows. `sort: "appl_id"` pages a full set without repeats or gaps
 - Subprojects of multi-project centers are left out unless `include_subprojects` is true. Set it with `spending_categories`, which NIH assigns to the subprojects and not to the center
 - Active R01 grants on base editing: `{ "text": "\"base editing\"", "activity_codes": ["R01"], "active_only": true }`
@@ -80,7 +81,7 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 
 ### `nihreporter_get_project` <sub>tool</sub>
 
-- `project` is a core project number (`R01CA240638`) for the latest award, an award number (`5R01CA240638-03`) for that one, an `appl_id` or its RePORTER page address, a base contract number (`HHSN272201400008C`, `75N93019C00051`, or `N01HC95160`) to total every modification and year, or a whole contract number
+- `project` is a core project number (`R01CA240638`) for the latest award, an award number (`5R01CA240638-03`) for that one, an `appl_id` or its RePORTER page address, a base contract number (`HHSN272201400008C`, `75N93019C00051`, or `N01HC95160`) to total every modification and year, or a whole contract number. A full modification number selects only the rows filed under that number. One task order can span several modifications
 - Grant numbers work the way papers cite them: `NIH R01 CA-240638`, `P30 CA16042`, or `CA240638`. If several grants share a number that has no activity code, all are listed and none is picked
 - Returns the abstract, investigators, program officers, study section, and costs, then `funding_history` (newest first, `history_limit` default 50, 0–500, with `project_end` per year), `history_total`, and `totals` across every year
 - `related_projects` lists grants with the same institute and serial number, such as the K99 before an R00
@@ -102,7 +103,7 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 ### `nihreporter_get_pi_portfolio` <sub>tool</sub>
 
 - Send `pi_name` or `pi_profile_id`. A name can be `Last, First`, `First Last`, a last name, or a last name with initials (`Doudna JA`). `org_name` and `fiscal_years` narrow the search for the person, not the portfolio
-- `status` is `resolved`, `ambiguous`, or `not_found`. A name that fits several people returns `candidates` with their organizations and years (`candidate_limit`, default 10, up to 100); call again with the right `profile_id`
+- `status` is `resolved`, `ambiguous`, or `not_found`. Page through the same name search by passing `next_candidate_offset` as `candidate_offset` (`candidate_limit` defaults to 10, up to 100). Check organizations and years, then call again with the candidate’s `profile_id` as `pi_profile_id`
 - A resolved portfolio has totals, projects (`project_limit`, default 25, up to 500), breakdowns by institute and year, co-investigators, and a count of linked articles
 - Amounts are whole awards that name the person, since RePORTER publishes no share per investigator
 - Above 2,500 award-years nothing is totalled here; use `nihreporter_analyze_funding` with `pi_profile_ids`
@@ -113,8 +114,9 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 
 - Takes at least one of the filters above. For a group of investigators send `pi_profile_ids`; an award they share counts once
 - `group_by` takes up to 3 of 13 breakdowns, among them `fiscal_year` (default), `administering_ic`, `funding_ic`, `activity_code`, `organization`, `organization_type`, and `org_state`. `group_limit` is 25 by default, up to 500
+- For the next group page, repeat the filters and `group_by` with a breakdown's `next_offset` as `group_offset`. Reuse `staged.canvas_id` as `canvas_id` when present. A null offset ends just that breakdown. Fiscal years page backward, oldest to newest within each page
 - `administering_ic` credits an award's full amount to the institute that runs it; `funding_ic` splits it by what each institute paid
-- A center's subproject counts only when its parent award isn't in the set. `multiyear_award_amount` sets apart awards whose one amount pays for several years
+- A center's subproject counts only when its parent award isn't in the set. `multiyear_award_amount` sets apart awards whose one amount pays for several years. Set `multiyear_only: true` to select flagged awards before paging. NIH can leave the flag blank, even on a multi-year budget
 - Totals and each breakdown group report `median_award_amount` alongside `award_amount_spread` (25th/75th percentiles and min/max per award-year)
 - A call reads up to 15,000 rows. If it runs out of time, `totals` is null: repeat it with the same filters and the returned `canvas_id` until `cohort.complete` is true
 - A larger set fails as `cohort_too_large`. Split it by fiscal year or agency, send each part with `fact_limit: 0` and the `canvas_id` the first one returned, and read `staged.combined_totals`
@@ -127,7 +129,7 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 
 - Code topics: `ics`, `agencies`, `activity_codes`, `award_types`, `funding_mechanisms`, `spending_categories`, `organization_types`, `departments`, `states`, `countries`
 - Text topics: `text_search`, `identifiers`, `amounts`, `limits`
-- `filter` finds words in a code or name; `limit` up to 500 (default 50)
+- `filter` finds words in a code or name. A dashed name like `New-York` also matches `New York` if the original search has no hits. Code topics require a letter or digit in a nonblank filter. `limit` defaults to 50, up to 500
 - Answers from bundled tables, so it works while NIH doesn't
 
 ---
@@ -142,7 +144,8 @@ Ships the [`nih-reporter-guide`](./skills/nih-reporter-guide/SKILL.md) agent ski
 ### `nihreporter_dataframe_query` <sub>tool</sub>
 
 - One read-only DuckDB `SELECT` on a `canvas_id`; `row_limit` up to 10,000 (default 100). `COUNT(*)` and other 64-bit integers come back as text
-- `award_years` holds each counted award-year once, so `SUM(award_amount)` doesn't double-count. `award_year_ics` holds what each institute paid
+- `award_years` holds each counted award-year once, with `award_notice_date` and `date_added` as nullable SQL dates, so `SUM(award_amount)` doesn't double-count. `award_year_ics` holds what each institute paid
+- SQL runs in UTC. Pass a staged table name directly to histogram functions, as in `SELECT * FROM histogram_values(award_years, fiscal_year)`
 - Project titles are in the tables; abstracts and investigator names are not
 - Funding by organization and year: `SELECT org_name, fiscal_year, SUM(award_amount) AS total FROM award_years GROUP BY org_name, fiscal_year ORDER BY total DESC`
 
@@ -165,6 +168,7 @@ RePORTER-specific:
 - NIH also asks that large jobs run on weekends, or between 9 PM and 5 AM Eastern on weekdays
 - RePORTER silently ignores a code it doesn't know. The server looks up any code missing from its bundled tables and fails with `unknown_code` if no award has ever carried it
 - SQL tables hold up to 100,000 award-years per `canvas_id`. They expire after 24 hours without use (one hour in the Docker image), and after 7 days at most
+- Over HTTP without authentication, a full server can reclaim the least recently used canvas after 10 idle minutes. If that happens, run the analysis again without `canvas_id`
 
 Agent-friendly output:
 
@@ -232,7 +236,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
