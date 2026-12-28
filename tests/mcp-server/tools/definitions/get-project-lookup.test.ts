@@ -9,7 +9,7 @@ import { FULL_RECORD, FULL_SOURCE_ROW } from '../../../fixtures/full-project.js'
 import { contractYear, grantYear, organization, person } from '../../../fixtures/lookup-rows.js';
 import { publicationRow, type SourceProject } from '../../../fixtures/source-rows.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
-import { useFakeNih } from '../../../helpers/fake-nih.js';
+import { pageOf, useFakeNih } from '../../../helpers/fake-nih.js';
 import { getProject } from '../../../helpers/lookup-tools.js';
 import { askedOf, serve } from '../../../helpers/nih-source.js';
 
@@ -790,6 +790,63 @@ describe('a contract', () => {
     },
   );
 
+  it('finds a long modification line without counting sibling lines or orders', async () => {
+    const full = '75N91019D00024-P00003-759102500016-28';
+    const exact = contractYear(10_300_081, full, 2025, { award_amount: 321 });
+    const siblings = [
+      contractYear(10_300_082, '75N91019D00024-P00003-759102500016-281', 2026),
+      contractYear(10_300_083, '75N91019D00024-P00004-759102500016-28', 2026),
+      contractYear(10_300_084, '75N91019D00024-P00003-759102500017-28', 2026),
+    ];
+    nih.projects((request) => {
+      const { appl_ids, project_nums } = request.body.criteria;
+      if (appl_ids) return pageOf([exact], request);
+      if (!Array.isArray(project_nums) || typeof project_nums[0] !== 'string') {
+        throw new Error('Expected a project number.');
+      }
+      const [value] = project_nums;
+      // RePORTER misses the full number but returns the line under its shorter prefixes.
+      const rows =
+        value === full
+          ? []
+          : [exact, ...siblings].filter((row) => row.project_num?.includes(value));
+      return pageOf(rows, request);
+    });
+
+    const answer = await getProject(full.toLowerCase(), { include_publications: false });
+    expect(answer).toMatchObject({
+      found: true,
+      record_match: 'exact',
+      query: { kind: 'other', resolved_as: full },
+      project: { appl_id: 10_300_081, project_num: full },
+      history_total: 1,
+      totals: { award_years: 1, total_award_amount: 321 },
+    });
+    expect(answer.text).toContain(full);
+    expect(answer.text).toContain('$321');
+    expect(answer.text).not.toContain('759102500016-281');
+    const absent = await getProject('75N91019D00024-P00003-759102500016-29');
+    expect(absent).toMatchObject({ found: false, project: null, totals: null, history_total: 0 });
+    expect(absent.guidance).toContain('prefix 75N91019D00024-P00003-759102500016-2');
+    expect(absent.text).toContain('prefix 75N91019D00024-P00003-759102500016-2');
+    expect(absent.guidance).not.toContain('RePORTER matches it to');
+  });
+
+  it.each([
+    ['75N93020D00005-P00008-759302000001-5', '75N93020D00005-P00008-759302000001-5'],
+    ['75N91019D00024-P00003-759102500016000001-28', '75N91019D00024-P00003-75910250001600'],
+    ['HHSP233201500059I/ HHSP23337010T', 'HHSP233201500059I'],
+    ['233-03-0034-10', '233-03-0034-10'],
+  ])('uses a selective lookup for %s', async (project, opening) => {
+    serve(nih, { projects: [contractYear(10_300_091, project, 2024)] });
+    const answer = await getProject(project, { include_publications: false });
+    expect(answer.record_match).toBe('exact');
+    expect(askedOf(nih)[0]?.criteria).toEqual({
+      project_nums: [opening],
+      exclude_subprojects: true,
+    });
+  });
+
   it('says why it lists no articles', async () => {
     serve(nih, { projects: orders });
     const { guidance, text } = await getProject(NUMBER);
@@ -842,7 +899,9 @@ describe('a contract', () => {
       contractYear(10_320_000 + index, `75N93099D${String(index).padStart(5, '0')}`, 2020),
     );
     serve(nih, { projects: siblings });
-    const { found, guidance } = await getProject('75N93099D');
+    const { found, guidance, history_total, truncated } = await getProject('75N93099D');
+    expect(history_total).toBeNull();
+    expect(truncated).toBe(true);
     expect(found).toBe(false);
     expect(guidance).not.toMatch(/No award was found/);
     expect(guidance).toMatch(
@@ -960,6 +1019,9 @@ describe('a base contract number', () => {
     const idiq = await getProject('75N93020D00005', { include_publications: false });
     expect(idiq.totals).toMatchObject({ award_years: 3, projects: 1, total_award_amount: 600 });
     expect(idiq.guidance).toContain('2 distinct task orders under 75N93020D00005');
+    expect(idiq.guidance).toContain('modification line');
+    expect(idiq.text).toContain('modification line');
+    expect(idiq.guidance).not.toContain('inspect one order alone');
 
     const hhsp = await getProject('HHSP233201500059I', { include_publications: false });
     expect(hhsp.totals).toMatchObject({ award_years: 2, projects: 1, total_award_amount: 1300 });

@@ -220,14 +220,18 @@ function compact(projectNum: string | null | undefined): string {
   return (projectNum ?? '').replace(/\s+/g, '').toUpperCase();
 }
 
+/** RePORTER found the first 36 characters of a long modification line but missed the 37th. */
+const CONTRACT_PREFIX_LENGTH = 36;
+
 /**
- * What a number outside the grant format is looked up by: the part before its slash, as in
- * `HHSP233201500059I/ HHSP23337010T`. The source doesn't find that one by its whole number, but it does
- * answer with every number that contains the part it was sent. A slash with nothing before it stays, since
- * an empty value is no filter at all.
+ * A slash order can have spaces around the slash on file. For long modification lines use the
+ * most selective prefix RePORTER can find. historyOf still compares the whole compacted number.
  */
 function openingOf(projectNum: string): string {
-  return compact(projectNum).replace(/(?<=[^/])\/.*/, '');
+  const opening = compact(projectNum).replace(/(?<=[^/])\/.*/, '');
+  return opening.length > CONTRACT_PREFIX_LENGTH && contractBaseOf(opening)
+    ? opening.slice(0, CONTRACT_PREFIX_LENGTH)
+    : opening;
 }
 
 /** The award a row belongs to, or null when it has no number to look up. */
@@ -557,9 +561,11 @@ function missGuidance(input: string, family: Family | null, history: History): s
     const named = allOf.format(
       [...similar].slice(0, MAX_NAMED_NUMBERS).map((number) => `"${number}"`),
     );
+    const opening = family.kind === 'other' ? openingOf(family.projectNum) : family.base;
+    const matched = opening === numberOf(family) ? null : `the prefix ${opening}`;
     return history.complete
-      ? `No award was found under exactly ${input}, but RePORTER matches it to ${countOfAwardYears(history.total)} under longer or similar numbers, such as ${named}. Send one of those whole.`
-      : `RePORTER matches ${input} to ${countOfAwardYears(history.total)} under longer or similar numbers, too many to look through for one filed under exactly that. They include ${named}. Send one of those whole, or more of the number.`;
+      ? `No award was found under exactly ${input}, but RePORTER matches ${matched ?? 'it'} to ${countOfAwardYears(history.total)} under longer or similar numbers, such as ${named}. Send one of those whole.`
+      : `RePORTER matches ${matched ?? input} to ${countOfAwardYears(history.total)} under longer or similar numbers, too many to look through for one filed under exactly that. They include ${named}. Send one of those whole, or more of the number.`;
   }
   const miss = `RePORTER holds no record for ${input}. It doesn't say whether the number was never assigned, never funded, or mistyped. Check the number, or search by title or investigator with nihreporter_search_projects.`;
   return family?.kind === 'grant' && history.others.length > 0
@@ -622,7 +628,7 @@ function matchGuidance(
     const taskOrders = distinctTaskOrders(family.base, history.own);
     if (taskOrders > 1) {
       guidance.push(
-        `This contract family covers ${integer.format(taskOrders)} distinct task orders under ${family.base}. To inspect one order alone, call nihreporter_get_project with its full project_num from funding_history.`,
+        `This contract family covers ${integer.format(taskOrders)} distinct task orders under ${family.base}. A full project_num selects only rows filed under that number. A slash can identify an order, while a modification line can cover just part of one.`,
       );
     }
   }
@@ -766,7 +772,7 @@ export function buildGetProjectTool(gates: ToolGates) {
       project: z
         .string()
         .describe(
-          'A core project number (R01CA240638) for the latest award, an award number (5R01CA240638-03) for that one, an appl_id (10380906) or its RePORTER page address, a base contract number (HHSN272201400008C, 75N93019C00051, or N01HC95160) to total every modification and year, or a whole contract number copied from project_num. The ways papers write a grant work too, such as NIH R01 CA-240638, P30 CA16042, or CA240638 without its activity code.',
+          'A core project number (R01CA240638) for the latest award, an award number (5R01CA240638-03) for that one, an appl_id (10380906) or its RePORTER page address, a base contract number (HHSN272201400008C, 75N93019C00051, or N01HC95160) to total every modification and year, or a whole contract number copied from project_num for just that number. A modification line may cover only part of a task order. The ways papers write a grant work too, such as NIH R01 CA-240638, P30 CA16042, or CA240638 without its activity code.',
         ),
       history_limit: historyLimit.schema(gates),
       include_subprojects: z
@@ -783,7 +789,11 @@ export function buildGetProjectTool(gates: ToolGates) {
     inputAliases: { project_num: 'project', core_project_num: 'project', appl_id: 'project' },
 
     output: z.object({
-      found: z.boolean().describe('Whether RePORTER holds a record for the project asked for.'),
+      found: z
+        .boolean()
+        .describe(
+          'Whether a matching record was found. Check guidance when the search was incomplete.',
+        ),
       guidance: z
         .string()
         .nullable()
@@ -921,12 +931,12 @@ export function buildGetProjectTool(gates: ToolGates) {
           record_match: null,
           project: null,
           funding_history: [],
-          history_total: 0,
+          history_total: history.complete ? 0 : null,
           totals: null,
           related_projects: related,
           subprojects: null,
           publications: null,
-          truncated: false,
+          truncated: !history.complete,
         };
       }
 
