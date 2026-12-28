@@ -468,6 +468,18 @@ describe('unknown_code without a lookup', () => {
     }
   });
 
+  it.each(['\u0301', '\u0308', '...', '-', "'"])(
+    'refuses a country without a searchable key %j',
+    async (value) => {
+      const error = await refusal({ org_countries: ['France', value, 'Atlantis'] });
+      expect(error.data).toMatchObject({
+        reason: 'unknown_code',
+        rejected: [{ input: 'org_countries', value, topic: 'countries', suggestions: [] }],
+      });
+      expect(error.message).toContain(`"${value}"`);
+    },
+  );
+
   it.each(['England', 'Scotland', 'Wales', 'Northern Ireland'])(
     'refuses UK constituent nation %j and suggests UNITED KINGDOM without a lookup',
     async (value) => {

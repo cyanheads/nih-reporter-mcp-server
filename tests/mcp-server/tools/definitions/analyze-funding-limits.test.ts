@@ -111,6 +111,34 @@ describe('with a canvas', () => {
 describe('without a canvas', () => {
   const off = buildFundingTools({ canvasEnabled: false });
 
+  it('pages past the group cap without a canvas, even when amounts tie', async () => {
+    setCanvas(undefined);
+    nih.projects(
+      fundedRows(1001, 501, 10).map((row, i) => ({
+        ...row,
+        opportunity_number: `PA-20-${100 + i}`,
+      })),
+    );
+    const input = { ...FY2024, group_limit: 999, fact_limit: 0 };
+    const first = await analyze({ ...input, group_by: ['opportunity_number'] }, { tools: off });
+    expect(first.breakdowns[0]).toMatchObject({ group_count: 501, shown: 500, next_offset: 500 });
+    expect(first.guidance).toContain('group_offset 500');
+    expect(first.text).not.toContain('canvas_id');
+    const last = await analyze(
+      { ...input, group_by: ['opportunity_number'], group_offset: 500 },
+      { tools: off },
+    );
+    expect(last.breakdowns[0]).toMatchObject({
+      group_count: 501,
+      shown: 1,
+      next_offset: null,
+      groups: [{ key: 'PA-20-600' }],
+    });
+    expect(last.truncated).toBe(false);
+    expect(last.text).toContain('PA-20-600');
+    expect(last.guidance).toBeNull();
+  });
+
   it('a cohort of 15,000 rows is totalled, and nothing is said about staging', async () => {
     setCanvas(undefined);
     nih.projects(fundedRows(1001, 15_000, 10));

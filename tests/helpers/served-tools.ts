@@ -61,7 +61,8 @@ export function serveTools(tools: AnyToolDefinition[]) {
           },
         }),
       }) as never,
-      { LOG_LEVEL: 'emerg' } as never,
+      // The Worker serves the registry only. The fixture starts DuckDB in the host process.
+      { CANVAS_PROVIDER_TYPE: 'none', LOG_LEVEL: 'emerg' } as never,
       {
         passThroughOnException() {},
         waitUntil: (work: Promise<unknown>) => waiting.push(work),

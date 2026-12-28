@@ -61,6 +61,8 @@ const FULL_AWARD_ROW: AwardRow = {
   project_end: '2026-03-30',
   budget_start: '2023-04-01',
   budget_end: '2024-03-31',
+  award_notice_date: '2023-03-09',
+  date_added: '2023-03-12',
   funders: [
     { ic: 'NIAAA', ic_code: 'AA', amount: 1_000_000 },
     { ic: 'NCI', ic_code: 'CA', amount: 234_567 },
@@ -103,6 +105,8 @@ const EMPTY_AWARD_ROW: AwardRow = {
   project_end: null,
   budget_start: null,
   budget_end: null,
+  award_notice_date: null,
+  date_added: null,
   funders: [],
 };
 
@@ -212,12 +216,16 @@ describe('toAwardRow', () => {
       mapped({
         budget_end: source,
         budget_start: source,
+        award_notice_date: source,
+        date_added: source,
         project_end_date: source,
         project_start_date: source,
       }),
     ).toMatchObject({
       budget_end: date,
       budget_start: date,
+      award_notice_date: date,
+      date_added: date,
       project_end: date,
       project_start: date,
     });
@@ -386,7 +394,7 @@ describe('include_fields', () => {
   });
 
   it('asks a read that will be totalled for titles, but for no other text and nobody by name', () => {
-    expect(AWARD_ROW_FIELDS).toHaveLength(24);
+    expect(AWARD_ROW_FIELDS).toHaveLength(26);
     expect(AWARD_ROW_FIELDS).toEqual(
       expect.arrayContaining([
         'BudgetStart',
@@ -450,6 +458,8 @@ describe('staged columns', () => {
       ['project_end', 'DATE', true],
       ['budget_start', 'DATE', true],
       ['budget_end', 'DATE', true],
+      ['award_notice_date', 'DATE', true],
+      ['date_added', 'DATE', true],
     ]);
   });
 
@@ -556,9 +566,24 @@ describe('source text decoding in cleanText, personName, and toAwardRow', () => 
       want: 'first second',
     },
     {
-      name: 'other C0 and DEL controls are dropped while whitespace controls collapse',
+      name: 'unknown interior controls mark one gap while whitespace controls collapse',
       raw: 'a\x01\x07\x08\x0e\x1f\x7fb\tc\nd\re\vf\fg',
-      want: 'ab c d e f g',
+      want: 'a�b c d e f g',
+    },
+    {
+      name: 'punctuation stored as its low byte',
+      raw: '19\x1363% \x1cmice\x14the strain\x1d \x18quoted\x19',
+      want: '19–63% “mice—the strain” ‘quoted’',
+    },
+    {
+      name: 'raw and encoded control runs between Unicode letters and digits',
+      raw: '\x00α&#0;\x81β 0&#x0;5 1&#19;2 a\x00b &#0;end\x00',
+      want: 'α�β 0�5 1–2 a�b end',
+    },
+    {
+      name: 'no extra gap next to spaces, punctuation or already decoded references',
+      raw: 'x\x01 y,\x01z &amp;#19; 40\x13\x0160',
+      want: 'x y,z &#19; 40–60',
     },
     { name: 'numeric EN SPACE collapses as whitespace', raw: 'a&#8194;b', want: 'a b' },
   ])('decodes $name', ({ raw, want }) => {
@@ -620,6 +645,16 @@ describe('source text decoding in cleanText, personName, and toAwardRow', () => 
         },
       },
       {
+        name: 'unknown controls without a following letter',
+        build: (n) => `a${'\0'.repeat(n)}.`,
+        run: cleanText,
+      },
+      {
+        name: 'unknown controls inside repeated ranges',
+        build: (n) => '1\x012 '.repeat(n / 4),
+        run: cleanText,
+      },
+      {
         name: 'section markers before a line break',
         build: (n) => `${'§1 x'.repeat(Math.floor(n / 4))}\ny`,
         run: (value) => {
@@ -660,6 +695,7 @@ describe('source text decoding in cleanText, personName, and toAwardRow', () => 
       const times = sizes.map((size) => {
         const baseline = measure(run, 'a'.repeat(size), size);
         const candidate = measure(run, build(size), size);
+        expect(candidate, `${name} CPU ms at ${size}`).toBeLessThan(500);
         return { baseline, candidate, size };
       });
       const first = times[0]!;

@@ -4,7 +4,7 @@
  * @module tests/mcp-server/tools/project-id.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { ACTIVITY_CODES } from '@/data/activity-codes.js';
 import {
@@ -48,6 +48,8 @@ describe('a grant number', () => {
     ['4CR01CA900001-05', '4CR01CA900001-05', '4C'],
     // As a PDF or a word processor sets them.
     ['5R01CA900001–03', '5R01CA900001-03', '5'],
+    ['5R01CA900001 — 03', '5R01CA900001-03', '5'],
+    ['5R01CA900001—03', '5R01CA900001-03', '5'],
     ['5R01CA900001‑03', '5R01CA900001-03', '5'],
   ])('reads %j', (input, projectNum, type) => {
     expect(parseProjectId(input)).toEqual(grant(projectNum, type));
@@ -683,9 +685,9 @@ describe('any grant number', () => {
     year: digits(2),
   });
 
-  it('reads the same however it is typed', () => {
+  it('reads the same however it is typed', async () => {
     const separator = fc.constantFrom('', ' ', '-', ' - ');
-    fc.assert(
+    await fc.assert(
       fc.property(parts, separator, fc.boolean(), (part, between, isLower) => {
         const { activity, ic, serial, suffix, type, year } = part;
         const typed = `${[type, activity, ic, serial].join(between)}-${year}${suffix}`;
@@ -701,8 +703,8 @@ describe('any grant number', () => {
     );
   });
 
-  it('is never read as another one in silence when digits are lost or added', () => {
-    fc.assert(
+  it('is never read as another one in silence when digits are lost or added', async () => {
+    await fc.assert(
       fc.property(parts, fc.integer({ min: 1, max: 5 }), digits(1), (part, kept, added) => {
         const { activity, ic, serial } = part;
         const cut = serial.slice(0, kept);
@@ -721,7 +723,7 @@ describe('any grant number', () => {
     );
   });
 
-  it('is read through every form at once', () => {
+  it('is read through every form at once', async () => {
     const lead = fc.constantFrom(
       ...['', 'NIH ', 'NIH/NCI grant no. ', '#', '(', 'USPHS Grant ', 'NIAAA award: ', '[NIH '],
     );
@@ -753,7 +755,7 @@ describe('any grant number', () => {
       ['-05A1', '-05A1'],
       ['/01A1S2', '-01A1S2'],
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.record({ code, ic: letters(2), lead, serial, tail, year }),
         fc.constantFrom('', '5', '4N'),
@@ -781,7 +783,7 @@ describe('a number that version 0.1.1 read', () => {
   const READ_BEFORE =
     /^(\d[CN]?)?-?([A-Z][A-Z0-9]{2})-?([A-Z]{2})-?(\d{6})(?:-(\d{1,2})([A-Z0-9]*))?$/;
 
-  it('is still read as the same grant, whatever words follow its year', () => {
+  it('is still read as the same grant, whatever words follow its year', async () => {
     const typed = fc.record({
       code: fc.constantFrom('R01', 'P30', 'UL1', 'ZIA', 'DP1', 'K99'),
       gap: fc.constantFrom(' ', '  ', '\n'),
@@ -799,7 +801,7 @@ describe('a number that version 0.1.1 read', () => {
       ),
       year: fc.constantFrom('03', '3', '40', '103', '2019'),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(typed, fc.boolean(), (part, isLower) => {
         const { code, gap, ic, separator, serial, suffix, type, words, year } = part;
         // A lone digit and another after a space can be one year.
@@ -836,8 +838,8 @@ describe('any text', () => {
     )
     .map((pieces) => pieces.join(''));
 
-  it('gives an answer that reads back as itself, or none', () => {
-    fc.assert(
+  it('gives an answer that reads back as itself, or none', async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.string({ unit: 'binary' }), numberLike), (input) => {
         const parsed = parseProjectId(input);
         if (parsed === null) return;

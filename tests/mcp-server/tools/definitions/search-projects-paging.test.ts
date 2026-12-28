@@ -9,12 +9,101 @@ import { grantYear, organization, person } from '../../../fixtures/lookup-rows.j
 import { projectRow, projectRows } from '../../../fixtures/source-rows.js';
 import { useFakeClock } from '../../../helpers/fake-clock.js';
 import { useFakeNih } from '../../../helpers/fake-nih.js';
-import { failureOf, search, TOOLS } from '../../../helpers/lookup-tools.js';
+import {
+  failureOf,
+  getLinks,
+  getPortfolio,
+  getProject,
+  search,
+  TOOLS,
+} from '../../../helpers/lookup-tools.js';
+import { serve } from '../../../helpers/nih-source.js';
 
 useFakeClock();
 const nih = useFakeNih();
 
 const YEAR = { fiscal_years: [2024] };
+
+describe('interpreting pasted filters', () => {
+  it('keeps the literal trailing hyphen in a spaced opportunity pattern', async () => {
+    nih.projects([]);
+    const answer = await search({ opportunity_numbers: ['PA-20-185 -'] });
+    expect(nih.requests[0]?.body.criteria.opportunity_numbers).toEqual(['PA-20-185-']);
+    expect(answer.code_resolution[0]?.sent_as).toBe('PA-20-185-');
+    expect(answer.text).toContain('PA-20-185-');
+  });
+
+  it('keeps every number and reports omitted words on a partial page', async () => {
+    nih.projects(projectRows(2));
+    const entry = 'RFA-CA-21-001 and PAR 21-035 (Parent R01)';
+    const answer = await search({ opportunity_numbers: [entry], limit: 1 });
+    expect(nih.requests[0]?.body.criteria.opportunity_numbers).toEqual([
+      'RFA-CA-21-001',
+      'PAR-21-035',
+    ]);
+    expect(answer.code_resolution.map((item) => item.sent_as)).toEqual([
+      'RFA-CA-21-001',
+      'PAR-21-035',
+    ]);
+    expect(answer.code_resolution[0]?.note).toContain('Parent R01');
+    expect(answer.text).toContain('Parent R01');
+    expect(answer.unmatched_values).toBeNull();
+  });
+
+  it.each([
+    '(Parent R01)',
+    'PA-20-185 (PAR-21-035)',
+    'PA-20-185 (21-035)',
+    'PAR-21-035 and *',
+    'PAR-21-035 2024-01-01',
+    'PAR-21-035/??',
+    'PAR-21-035 and COVID-19',
+  ])('refuses ambiguous %j before any lookup', async (entry) => {
+    nih.projects([]);
+    const error = await failureOf(TOOLS.search, {
+      opportunity_numbers: [entry],
+      org_countries: ['Atlantis'],
+    });
+    expect(error.data.reason).toBe('invalid_filter');
+    expect(error.data.recovery?.hint).toContain('separate');
+    expect(error.text).toContain('separate');
+    expect(nih.requests).toHaveLength(0);
+  });
+
+  it('reports both ignored joining words without changing the request', async () => {
+    nih.projects([]);
+    const answer = await search({ text: 'cancer not breast or tumor' });
+    expect(nih.requests[0]?.body.criteria.advanced_text_search).toMatchObject({
+      search_text: 'cancer breast tumor',
+    });
+    expect(answer.notice).toContain('NOT with text_operator "advanced"');
+    expect(answer.text).toContain('OR with text_operator "advanced"');
+  });
+
+  it('rejects a country consisting only of accents without consulting NIH', async () => {
+    nih.projects([]);
+    const error = await failureOf(TOOLS.search, { org_countries: ['\u0301'] });
+    expect(error.data.reason).toBe('unknown_code');
+    expect(error.text).toContain('countries');
+    expect(nih.requests).toHaveLength(0);
+  });
+
+  it('normalizes em dashes in award and organization lookups', async () => {
+    const project = '1R01CA900001—01';
+    serve(nih, {
+      projects: [grantYear(10_200_001, 'R01CA900001', 2024, { project_num: '1R01CA900001-01' })],
+    });
+    expect((await getProject(project)).project?.appl_id).toBe(10_200_001);
+    expect((await getLinks({ projects: [project] })).text).toContain('R01CA900001');
+    await search({ project_nums: [project], org_names: ['Carolina—Chapel'] });
+    expect(nih.requests.at(-1)?.body.criteria).toMatchObject({
+      project_nums: ['R01CA900001'],
+      org_names: ['Carolina-Chapel'],
+    });
+    await getPortfolio({ pi_name: 'Marrowby', org_name: 'Carolina—Chapel' });
+    expect(nih.requests.at(-1)?.body.criteria.org_names).toEqual(['Carolina-Chapel']);
+  });
+});
 
 /** A page of `count` rows from a set of `total`, which would take long to build whole. */
 const outOf = (total: number, count = 1) =>

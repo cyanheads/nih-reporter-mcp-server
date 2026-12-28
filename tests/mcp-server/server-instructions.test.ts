@@ -64,6 +64,8 @@ describe.each([
   it('carry the facts that hold for every tool', () => {
     expect(text).toContain('a null amount means not published, never zero');
     expect(text).toContain('Never add up search rows for a total');
+    expect(text).toContain('next_candidate_offset as candidate_offset');
+    expect(text).toContain('call again with its profile_id as pi_profile_id');
     expect(text).toContain(
       'For a group of investigators, give it their ids in pi_profile_ids: adding up portfolios counts an award they share twice.',
     );

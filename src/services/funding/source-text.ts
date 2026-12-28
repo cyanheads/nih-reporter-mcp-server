@@ -236,7 +236,6 @@ function decodeEntity(
   if (dec !== undefined) codePoint = Number.parseInt(dec, 10);
   else if (hex !== undefined) codePoint = Number.parseInt(hex, 16);
   else return match;
-  if (codePoint === 0) return '';
   if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return match;
   return String.fromCodePoint(codePoint);
 }
@@ -257,22 +256,30 @@ function mapControlOrPua(ch: string): string {
   }
   if (code >= 0xf020 && code <= 0xf0ff) return SYMBOL_MAP.get(code) ?? '\ufffd';
   if (code >= 0xe000) return '\ufffd';
-  if (code >= 0x80 && code <= 0x9f) return WIN1252_C1.get(code) ?? '';
-  return '';
+  // Some imports retain only the low byte of dashes and quotation marks.
+  if ([0x13, 0x14, 0x18, 0x19, 0x1c, 0x1d].includes(code)) {
+    return String.fromCodePoint(0x2000 + code);
+  }
+  return WIN1252_C1.get(code) ?? '\0';
 }
 
 /**
  * Decodes RePORTER upstream text in linear time without double-decoding.
  *
- * 1. Single-pass XML and numeric character references (drops `&#0;`/`&#x0;`; leaves unknown names,
+ * 1. Single-pass XML and numeric character references (leaves unknown names,
  *    surrogates, and out-of-range numbers intact).
  * 2. Replaces any raw lone surrogate with `U+FFFD`.
  * 3. Maps Symbol-font PUA (`U+F020–U+F0FF`), turns remaining PUA into `U+FFFD`, maps Windows-1252 C1 bytes
- *    (except `U+0085`), and drops remaining control characters while preserving `\t`, `\n`, `\r`, `\v`, `\f`, `U+0085`.
+ *    (except `U+0085`) and low-byte punctuation. Preserves whitespace and line breaks.
+ * 4. Unknown controls mark a gap between letters or digits and disappear elsewhere.
  */
 export function decodeSourceText(value: string): string {
   const decoded = value.includes('&') ? value.replace(ENTITY_PATTERN, decodeEntity) : value;
-  return decoded.toWellFormed().replace(CONTROL_OR_PUA, mapControlOrPua);
+  const text = decoded.toWellFormed().replace(CONTROL_OR_PUA, mapControlOrPua);
+  // Resolve a run only after its neighbors have been decoded, including Symbol letters.
+  return text.includes('\0')
+    ? text.replace(/(?<=[\p{L}\p{N}])\0+(?=[\p{L}\p{N}])/gu, '\ufffd').replaceAll('\0', '')
+    : text;
 }
 
 /** Collapses runs of whitespace (including `U+0085`) to single spaces and trims ends. Blank and missing are null. */

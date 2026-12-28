@@ -108,7 +108,7 @@ describe('each filter', () => {
       },
       criteria: {
         project_end_date: { from_date: '2026-12-21', to_date: '' },
-        award_notice_date: { from_date: '', to_date: '2024-09-30' },
+        award_notice_date: { from_date: '', to_date: '2024-09-30T23:59:59.999' },
       },
     },
     {
@@ -369,6 +369,31 @@ describe('sort', () => {
 });
 
 describe('the fields of a row', () => {
+  it('shows dates and the recorded multi-year flag alongside the filters', async () => {
+    nih.projects([projectRow({ multiyear_award_flag: 'Y' })]);
+    const answer = await search({
+      multiyear_only: true,
+      date_filters: [{ field: 'date_added', to: '2024-02-17' }],
+    });
+    expect(lastBody()?.criteria).toEqual({
+      multi_year_award_flag: true,
+      exclude_subprojects: true,
+      date_added: { from_date: '', to_date: '2024-02-17T23:59:59.999' },
+    });
+    expect(applied(answer)).toMatchObject({
+      multiyear_only: ['true'],
+      date_filters: ['date_added to 2024-02-17'],
+    });
+    expect(answer.projects[0]).toMatchObject({
+      is_multiyear: true,
+      award_notice_date: '2024-02-14',
+      date_added: '2024-02-17',
+    });
+    expect(answer.text).toContain('multiyear_only: true');
+    expect(answer.text).toContain('date_added to 2024-02-17');
+    expect(answer.text).not.toContain('T23:59');
+  });
+
   it('are asked for by name, without the narrative or the thirty kilobytes of terms', async () => {
     nih.projects([FULL_SOURCE_ROW]);
     const { projects } = await search({ text: 'tidal' });

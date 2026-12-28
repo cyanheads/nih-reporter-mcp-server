@@ -169,8 +169,15 @@ describe.each(OUTPUTS)('$output', ({ value: full, textOf, accepts }) => {
     ]);
   });
 
-  it('says who wrote the abstract', () => {
-    expect(textOf(full)).toMatch(/\*\*Abstract\*\*.*applicant/);
+  it('credits the source without assigning authorship of the review notes', () => {
+    const abstract = 'Applicant text.\nCOMMITTEE BUDGET RECOMMENDATIONS: Reviewed.';
+    const text = textOf({ ...full, abstract });
+    expect(text).toMatch(/\*\*Abstract\*\*.*RePORTER/);
+    expect(text).not.toContain('written by the applicant');
+    expect(text).toContain('> Applicant text.\n> COMMITTEE BUDGET RECOMMENDATIONS: Reviewed.');
+    if ('public_health_relevance' in full) {
+      expect(text).toMatch(/\*\*Public health relevance\*\*.*RePORTER/);
+    }
   });
 
   it('opens with the title as a heading and ends with a blank line', () => {
@@ -231,6 +238,8 @@ describe('labels', () => {
     'Project end': '2026-03-30',
     'Budget start': '2023-04-01',
     'Budget end': '2024-03-31',
+    'Award notice': '2023-03-09',
+    'Added to RePORTER': '2023-03-12',
     'Opportunity number': 'PAR-00-077',
     'Study section': 'TIDE (name Tidal Studies Study Section[TIDE])',
     'RePORTER page': '[project details](<https://reporter.nih.gov/project-details/10990077>)',
@@ -249,8 +258,6 @@ describe('labels', () => {
       'Indirect cost': '$434,566',
       Funders:
         'NIAAA (name NATIONAL INSTITUTE ON ALCOHOL ABUSE AND ALCOHOLISM, fiscal year 2023) $1,000,000; NCI (name NATIONAL CANCER INSTITUTE, fiscal year 2022) $234,567',
-      'Award notice': '2023-03-09',
-      'Added to RePORTER': '2023-03-12',
       'Congressional district': 'ME-01',
       'Assistance listing': '93.866',
       'Preferred terms': 'Molluscs; Memory; Tides',
@@ -259,9 +266,9 @@ describe('labels', () => {
 });
 
 describe('the emptiest award-year', () => {
-  it('names every one of the 24 fields a project row can lack', () => {
+  it('names every one of the 26 fields a project row can lack', () => {
     const text = renderProjectRow(toProjectRow(EMPTY)).join('\n');
-    expect(countOf(text, 'not reported')).toBe(24);
+    expect(countOf(text, 'not reported')).toBe(26);
     expect(text).toContain('10990078');
     expect(text).toContain('1990');
     expect(text).not.toMatch(/\bnull\b|undefined|NaN|\$0/);
@@ -288,7 +295,7 @@ describe('the emptiest award-year', () => {
     const text = lines.join('\n');
     expect(lines.at(-1)).toBe('');
     expect(lines.at(-2)).not.toBe('');
-    expect(countOf(text, 'not reported')).toBe(21);
+    expect(countOf(text, 'not reported')).toBe(23);
     expect(text).toContain('**Budget period active:** not reported');
     for (const label of ['Abstract', 'Spending categories', 'Program officers']) {
       expect(text).not.toContain(`**${label}:**`);
@@ -315,6 +322,6 @@ describe('the emptiest award-year', () => {
     ]).join('\n');
     expect(text).toContain('**Spending categories:** Cancer (id 132); Genetics (id 276)');
     expect(text).toContain('**Program officers:** Ruskina E Vantorrel; Maelo Ostrowhip');
-    expect(text).toMatch(/\*\*Abstract\*\*.*applicant/);
+    expect(text).toMatch(/\*\*Abstract\*\*.*RePORTER/);
   });
 });

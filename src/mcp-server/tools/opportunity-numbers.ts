@@ -5,51 +5,85 @@
  * @module mcp-server/tools/opportunity-numbers
  */
 
+import { identifierHyphens } from './optional-input.js';
 import type { ProjectFilters } from './project-filters.js';
 
 /** Any letter or digit. A filter value without one matches nearly everything or nothing. */
 const HAS_LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 
-/** Leading letter, hyphenated alphanumeric prefix, then numeric serial after the last hyphen. */
-const WHOLE_OPPORTUNITY_HEAD = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*$/;
-const WHOLE_OPPORTUNITY_SERIAL = /^\d+$/;
+/**
+ * Boundaries inside a list only. A single substring need not follow any of these forms.
+ * Old announcements include HL94-04B and PSAA-084. Prefer a full serial over a year prefix.
+ * Only skip a separator between two numbers. A final hyphen is part of the search pattern.
+ */
+const LIST_NUMBER =
+  /(?:(?:(?:RFA-[A-Z0-9*]+|[A-Z]{2,4})-[\d*]{2}|[A-Z]{2,3}\d{2}|[A-Z]{4})-(?:[\d*]{2,3}[A-Z]?|\*)|(?:RFA-[A-Z0-9*]+|PA[RS]?)-\d{2})(?:-\**$|(?=-|$))/iy;
+const SAFE_PATTERN = /^[a-z0-9*-]+$/i;
 
 /** Whether a filter entry contains at least one letter or digit. */
 export function hasFilterText(value: string): boolean {
   return HAS_LETTER_OR_DIGIT.test(value);
 }
 
-/** Whether `token` has the shape of one whole opportunity number (e.g. `PAR-21-035`, `RFA-CA-21-001`, `CA98-013`). */
-function isWholeOpportunityNumber(token: string): boolean {
-  const lastDash = token.lastIndexOf('-');
-  if (lastDash <= 0 || lastDash === token.length - 1) return false;
-  return (
-    WHOLE_OPPORTUNITY_HEAD.test(token.slice(0, lastDash)) &&
-    WHOLE_OPPORTUNITY_SERIAL.test(token.slice(lastDash + 1))
-  );
-}
-
-export interface NormalizedOpportunity {
-  kind: 'joined' | 'split' | 'unchanged';
+interface NormalizedOpportunity {
+  kind: 'joined' | 'split' | 'unchanged' | 'invalid';
+  omitted?: string[];
   values: string[];
 }
 
 /**
- * Normalizes whitespace in one `opportunity_numbers` entry before sending it to RePORTER, which otherwise splits
- * on spaces as OR. Space-separated whole numbers are split into separate entries; space/hyphen-separated parts of
- * one number are joined with hyphens. Entries without whitespace pass through unchanged.
+ * RePORTER treats spaces as alternatives and can interpret parentheses as a wildcard. Only set aside
+ * labels when every remaining part is accounted for. Never salvage a prefix from an ambiguous list.
  */
 export function normalizeOpportunityNumber(value: string): NormalizedOpportunity {
   const trimmed = value.trim();
-  if (!/\s/.test(trimmed)) return { kind: 'unchanged', values: [trimmed] };
-
-  const parts = trimmed.split(/\s+/);
-  if (parts.length > 1 && parts.every(isWholeOpportunityNumber)) {
-    return { kind: 'split', values: [...new Set(parts)] };
+  const invalid: NormalizedOpportunity = { kind: 'invalid', values: [] };
+  if (/\b\d{4}-\d{2}-\d{2}\b/.test(trimmed)) return invalid;
+  if (SAFE_PATTERN.test(trimmed) && hasFilterText(trimmed)) {
+    return { kind: 'unchanged', values: [trimmed] };
   }
-
-  const joined = trimmed.replace(/[\s-]+/g, '-');
-  return { kind: 'joined', values: [joined] };
+  const omitted: string[] = [];
+  const bare = trimmed.replace(/\(([^()]*)\)/g, (label, inside: string) => {
+    if (label === trimmed) return inside;
+    // A year and serial or an old institute prefix can be a filter on its own.
+    if (
+      /\*|\b[A-Z]{2,4}\d{0,2}[\s—-]+\d{2}|\b(?:RFA|PA[RS]?|[A-Z]{2,3}\d{2})\b|\b\d{2}[\s—-]+\d/i.test(
+        label,
+      ) ||
+      /^\d+[A-Z]?$/i.test(inside.trim())
+    )
+      return label;
+    omitted.push(label);
+    return ' ';
+  });
+  const parts = bare.split(/([,;](?:\s*(?:and|or)(?!\S))?|(?<!\S)(?:and|or)(?!\S))/i);
+  const values: string[] = [];
+  for (const [index, part] of parts.entries()) {
+    if (index % 2) {
+      if (/[a-z]/i.test(part)) omitted.push(part.trim());
+      continue;
+    }
+    const segment = part.trim();
+    const joined = identifierHyphens(segment).replace(/[\s-]+/g, '-');
+    if (!SAFE_PATTERN.test(joined) || !hasFilterText(joined)) return invalid;
+    let at = 0;
+    while (at < joined.length) {
+      LIST_NUMBER.lastIndex = at;
+      const number = LIST_NUMBER.exec(joined)?.[0];
+      if (!number) {
+        if (at || parts.length > 1 || omitted.length || trimmed.startsWith('(')) return invalid;
+        values.push(joined);
+        break;
+      }
+      values.push(number);
+      at += number.length + 1;
+    }
+  }
+  return {
+    kind: values.length > 1 ? 'split' : 'joined',
+    values: [...new Set(values)],
+    ...(omitted.length && { omitted }),
+  };
 }
 
 /**

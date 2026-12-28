@@ -41,6 +41,31 @@ const stopAfter = (rows: readonly SourceProject[], lastOffset: number) =>
   });
 
 describe('what is asked of NIH', () => {
+  it('includes the whole entry day and echoes calendar dates without a time', async () => {
+    nih.projects([fundedRow(1001, 100)]);
+    const answer = await analyze({
+      date_filters: [{ field: 'date_added', from: '2024-02-17', to: '2024-02-17' }],
+    });
+    expect(criteria()).toEqual([
+      {
+        date_added: { from_date: '2024-02-17', to_date: '2024-02-17T23:59:59.999' },
+        exclude_subprojects: true,
+      },
+    ]);
+    const range = 'date_added from 2024-02-17 to 2024-02-17';
+    expect(answer.cohort.filters).toEqual([
+      { filter: 'date_filters', values: [range] },
+      PARENTS_ONLY,
+    ]);
+    expect(answer.award_years[0]).toMatchObject({
+      award_notice_date: '2024-02-14',
+      date_added: '2024-02-17',
+    });
+    expect(answer.text).toContain(range);
+    expect(answer.text).toContain('2024-02-14');
+    expect(answer.text).not.toContain('T23:59');
+  });
+
   it('sends the filters, the fields it totals, and the order it pages in', async () => {
     nih.projects(fundedRows(1001, 2, 100));
     await analyze({ agencies: ['NCI'], ...FY2024 });
@@ -61,11 +86,13 @@ describe('what is asked of NIH', () => {
       'AgencyIcFundings',
       'ApplId',
       'AwardAmount',
+      'AwardNoticeDate',
       'AwardType',
       'BudgetEnd',
       'BudgetStart',
       'CongDist',
       'CoreProjectNum',
+      'DateAdded',
       'DirectCostAmt',
       'FiscalYear',
       'FullStudySection',

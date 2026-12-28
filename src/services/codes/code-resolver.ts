@@ -193,6 +193,13 @@ const US_TERRITORY_BY_KEY: ReadonlyMap<string, UsTerritoryRefusal> = new Map(
 
 function readCountry(value: string): Reading {
   const key = foldCountry(value);
+  if (!key) {
+    return {
+      kind: 'unknown',
+      why: 'has no letter or digit after removing accents and punctuation',
+      suggestions: [],
+    };
+  }
   if (UK_NATION_KEYS.has(key)) {
     return {
       kind: 'unknown',
@@ -561,6 +568,26 @@ export async function resolveCodes(
 ): Promise<{ codeResolution: CodeResolution[]; filters: ProjectFilters }> {
   const coded = readCodes(filters);
   const grants = readGrantNumbers(filters.project_nums ?? []);
+  const normalizedOpportunities = (filters.opportunity_numbers ?? []).map((value) => ({
+    value,
+    ...normalizeOpportunityNumber(value),
+  }));
+  const rejected = normalizedOpportunities
+    .filter((item) => item.kind === 'invalid')
+    .map((item) => item.value);
+  if (rejected.length) {
+    throw validationError(
+      `Cannot read opportunity_numbers entries unambiguously: ${rejected.map((value) => `"${value}"`).join(', ')}.`,
+      {
+        reason: 'invalid_filter',
+        input: 'opportunity_numbers',
+        rejected,
+        recovery: {
+          hint: 'Send each opportunity number in a separate entry without titles, using only letters, digits, hyphens and *.',
+        },
+      },
+    );
+  }
 
   /** Keyed by what is sent, so that two spellings of one code cost one request. */
   const unlisted = new Map(
@@ -586,10 +613,6 @@ export async function resolveCodes(
   if (sentNums.length > 0) {
     resolved.project_nums = sentNums;
   }
-  const normalizedOpportunities = (filters.opportunity_numbers ?? []).map((value) => ({
-    value,
-    ...normalizeOpportunityNumber(value),
-  }));
   if (normalizedOpportunities.length > 0) {
     resolved.opportunity_numbers = [
       ...new Set(normalizedOpportunities.flatMap(({ values }) => values)),
@@ -623,18 +646,18 @@ export async function resolveCodes(
       return items;
     }),
     ...sentGrants,
-    ...normalizedOpportunities.flatMap(({ kind, value, values }): CodeResolution[] => {
+    ...normalizedOpportunities.flatMap(({ kind, value, values, omitted }): CodeResolution[] => {
       if (kind === 'unchanged') return [];
       const note =
         kind === 'split'
-          ? 'Split space-separated opportunity numbers into separate values.'
-          : 'Joined spaces with hyphens so RePORTER matches one opportunity number instead of splitting at spaces.';
+          ? 'Split opportunity numbers into separate values.'
+          : 'Normalized the opportunity number.';
       return values.map((sent_as) => ({
         input: 'opportunity_numbers',
         value,
         sent_as,
         status: 'normalized',
-        note,
+        note: omitted ? `${note} Left out: ${omitted.join(' ')}.` : note,
       }));
     }),
   ];

@@ -5,7 +5,7 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { possessivesIn, textSyntaxHints } from '@/mcp-server/tools/search-text.js';
 import { rejectionOf, settle, useFakeClock } from '../../helpers/fake-clock.js';
@@ -329,7 +329,7 @@ describe('text with operators', () => {
 
   it('keeps the meaning of an expression, whatever its nesting', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         expression,
         fc.uniqueArray(fc.constantFrom('w0', 'w1', 'w2', 'w3')),
         async (text, words) => {
@@ -454,7 +454,7 @@ describe('any text', () => {
 
   it('is refused or reaches NIH with its quotes and parentheses in order', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         noise.filter((text) => text.trim() !== ''),
         fc.constantFrom<Operator>('and', 'or', 'advanced'),
         async (text, operator) => {

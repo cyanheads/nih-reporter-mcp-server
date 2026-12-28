@@ -264,6 +264,18 @@ export const AWARD_YEAR_COLUMNS = [
     description:
       'Last day of the budget period this award pays for (YYYY-MM-DD), or null when none is recorded.',
   },
+  {
+    name: 'award_notice_date',
+    type: 'DATE',
+    nullable: true,
+    description: 'Date of the notice of award (YYYY-MM-DD), or null when none is recorded.',
+  },
+  {
+    name: 'date_added',
+    type: 'DATE',
+    nullable: true,
+    description: 'Date the row was added to RePORTER (YYYY-MM-DD), or null when none is recorded.',
+  },
 ] as const satisfies readonly Column[];
 
 /** `award_year_ics`: one row per award-year and funder. */
@@ -375,11 +387,13 @@ export const AWARD_ROW_FIELDS = includeFields([
   'agency_ic_admin',
   'agency_ic_fundings',
   'award_amount',
+  'award_notice_date',
   'award_type',
   'budget_end',
   'budget_start',
   'cong_dist',
   'core_project_num',
+  'date_added',
   'direct_cost_amt',
   'full_study_section',
   'funding_mechanism',
@@ -426,7 +440,7 @@ export function latestFirst(a: UpstreamProject, b: UpstreamProject): number {
 const CalendarDateSchema = z.iso.date();
 
 /** The date a source timestamp opens with, or null when it opens with none that a calendar has. */
-export function dateOnly(value: string | null | undefined): string | null {
+function dateOnly(value: string | null | undefined): string | null {
   const parsed = CalendarDateSchema.safeParse(value?.trimStart().slice(0, 'YYYY-MM-DD'.length));
   return parsed.success ? parsed.data : null;
 }
@@ -487,6 +501,8 @@ export function toAwardRow(row: UpstreamProject): AwardRow {
     project_end: dateOnly(row.project_end_date),
     budget_start: dateOnly(row.budget_start),
     budget_end: dateOnly(row.budget_end),
+    award_notice_date: dateOnly(row.award_notice_date),
+    date_added: dateOnly(row.date_added),
     funders: (row.agency_ic_fundings ?? []).map((funder) => ({
       ic: cleanText(funder.abbreviation),
       ic_code: cleanText(funder.code),

@@ -11,7 +11,13 @@ import type { ProjectCriteria } from '@/services/reporter/types.js';
 import type { appliedFiltersSchema, unmatchedValuesSchema } from './input-notes.js';
 import { MAX_PROFILE_ID } from './investigator-name.js';
 import { hasFilterText, opportunityMatches } from './opportunity-numbers.js';
-import { blankAsUnset, listWithDefault, optionalList, optionalText } from './optional-input.js';
+import {
+  blankAsUnset,
+  identifierHyphens,
+  listWithDefault,
+  optionalList,
+  optionalText,
+} from './optional-input.js';
 import { exactSpellings, expandOrgNames, nameFinder } from './organization-names.js';
 import {
   contractBaseOf,
@@ -48,7 +54,7 @@ export const projectFilterShape = {
     "Words to look for in titles, abstracts, and indexed terms. Double quotes make a phrase, and a word with punctuation inside it, such as COVID-19, is read as one. There are no * or ? wildcards, and - or ! before a word does not exclude it (use NOT with text_operator \"advanced\"). Singular and plural, accents, and a final 's are different words: Guillain-Barré misses about half of what Guillain-Barre finds, and Parkinson's doesn't find Parkinson.",
   ),
   text_operator: blankAsUnset(z.enum(['and', 'or', 'advanced']).default('and')).describe(
-    'How the words in text combine: and needs all of them, or needs any, and advanced reads AND, OR, NOT, and parentheses written in text, with AND between words side by side.',
+    'How words combine. "and" requires every word and "or" requires any word. Both ignore lowercase or mixed-case joining words. A notice flags ignored "not" in either mode and "or" under "and". Use "advanced" for AND, OR, NOT and parentheses, with AND between adjacent words.',
   ),
   text_fields: listWithDefault(z.enum(['title', 'abstract', 'terms']), {
     max: 3,
@@ -68,6 +74,12 @@ export const projectFilterShape = {
     .default(false)
     .describe(
       'Only awards active today, whatever their fiscal year. Cannot be combined with fiscal_years. For projects not yet ended in a fiscal year, use date_filters on project_end from today.',
+    ),
+  multiyear_only: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Only awards RePORTER flags as multi-year, with one payment for the whole budget period. This uses the recorded flag, not the length of the award. False leaves all awards eligible, including those with no flag.',
     ),
   agencies: optionalList(z.string(), {
     max: 25,
@@ -124,7 +136,7 @@ export const projectFilterShape = {
     itemDescription:
       'The profile_id of an investigator on a nihreporter_search_projects row, or of a nihreporter_get_pi_portfolio candidate.',
   }),
-  org_names: optionalList(z.string(), {
+  org_names: optionalList(z.string().transform(identifierHyphens), {
     max: 25,
     description:
       'Organizations under the names RePORTER files them by, which can differ from the ones they use. One distinctive word finds the most. A full name can match other institutions too: Washington University also finds the University of Washington, unless org_match is exact. Each entry needs at least one letter or digit.',
@@ -141,7 +153,7 @@ export const projectFilterShape = {
   org_countries: optionalList(z.string(), {
     max: 25,
     description:
-      'Countries and territories of the organization. Common names, ISO codes, accents, and RePORTER spellings (such as TANZANIA U REP) are accepted; South Korea searches both SOUTH KOREA and KOREA REP OF. US territories go in org_states.',
+      'Countries and territories of the organization. Each needs a letter or digit after removing accents. Common names, ISO codes, accents and RePORTER spellings (such as TANZANIA U REP) are accepted. South Korea searches both SOUTH KOREA and KOREA REP OF. US territories go in org_states.',
     itemDescription: 'Country name or ISO code, such as United States, Tanzania, or GB.',
   }),
   organization_types: optionalList(z.string(), {
@@ -158,7 +170,7 @@ export const projectFilterShape = {
   opportunity_numbers: optionalList(z.string(), {
     max: 25,
     description:
-      'Funding opportunities the applications answered. Matched as case-insensitive substrings with * wildcards, so send full numbers to avoid wider matches. Spaces inside one number are joined with hyphens, space-separated whole numbers are split, and each entry needs at least one letter or digit.',
+      'Funding opportunities the applications answered. Matched as case-insensitive substrings with * wildcards, so send full numbers to avoid wider matches. Spaces within a number become hyphens. Separate whole numbers with spaces, commas, semicolons, an em dash, "and" or "or". Give each partial number its own entry using letters, digits, hyphens and * with at least one letter or digit.',
     itemDescription: 'Opportunity number, such as PA-20-185 or RFA-CA-21-001.',
   }),
   award_amount_min: awardAmount.describe(
@@ -342,6 +354,7 @@ export function toCriteria(filters: ProjectFilters): ProjectCriteria {
     }),
     ...(fiscal_years?.length && { fiscal_years }),
     ...(filters.active_only && { include_active_projects: true }),
+    ...(filters.multiyear_only && { multi_year_award_flag: true }),
     ...(agencies?.length && {
       agencies,
       ...(filters.agency_role === 'funding' && { is_agency_admin: false, is_agency_funding: true }),
@@ -377,7 +390,8 @@ export function toCriteria(filters: ProjectFilters): ProjectCriteria {
     ...Object.fromEntries(
       (date_filters ?? []).map(({ field, from = '', to = '' }) => [
         DATE_CRITERIA[field],
-        { from_date: from, to_date: to },
+        // RePORTER reads a bare date as midnight, before later notices and additions that day.
+        { from_date: from, to_date: to ? `${to}T23:59:59.999` : '' },
       ]),
     ),
   };
@@ -398,6 +412,7 @@ export function appliedFilters(filters: ProjectFilters): AppliedFilter[] {
       text_fields: text ? filters.text_fields : [],
       fiscal_years: filters.fiscal_years,
       active_only: active_only ? ['true'] : [],
+      multiyear_only: filters.multiyear_only ? ['true'] : [],
       agencies,
       agency_role: agencies?.length ? [filters.agency_role] : [],
       activity_codes: filters.activity_codes,

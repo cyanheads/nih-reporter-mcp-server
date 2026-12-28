@@ -53,6 +53,8 @@ export interface ProjectCriteria {
   include_active_projects?: boolean;
   is_agency_admin?: boolean;
   is_agency_funding?: boolean;
+  /** The response field has a different spelling: multiyear_award_flag. */
+  multi_year_award_flag?: true;
   opportunity_numbers?: string[];
   org_countries?: string[];
   org_names?: string[];

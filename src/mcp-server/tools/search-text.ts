@@ -124,6 +124,19 @@ function joinTerms(tokens: readonly Token[], operator: 'and' | 'or'): string {
   return terms.join(terms.some((term) => term.includes('"')) ? ` ${joint} ` : ' ');
 }
 
+/** Joining words whose omission can change a search. The tokenizer distinguishes words from quoted phrases. */
+export function ignoredOperators(text: string, operator: TextOperator): string[] {
+  if (operator === 'advanced' || !/not|or/i.test(text)) return [];
+  const ignored = new Map<string, string>();
+  for (const token of tokenize(text)) {
+    if (token.kind !== 'operator' || token.typed === token.word) continue;
+    if (token.word === 'NOT' || (operator === 'and' && token.word === 'OR')) {
+      ignored.set(token.word, token.typed);
+    }
+  }
+  return [...ignored.values()];
+}
+
 /** Rewrites an expression with AND between neighbors and with parentheses for AND before OR. */
 function spellOut(tokens: readonly Token[]): string {
   let at = 0;

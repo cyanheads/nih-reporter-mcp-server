@@ -162,6 +162,8 @@ const AWARD_COLUMNS = [
   { name: 'project_end', nullable: true, mistyped: 20_260_330 },
   { name: 'budget_start', nullable: true, mistyped: 20_230_401 },
   { name: 'budget_end', nullable: true, mistyped: 20_240_331 },
+  { name: 'award_notice_date', nullable: true, mistyped: 20_230_309 },
+  { name: 'date_added', nullable: true, mistyped: 20_230_312 },
 ] as const;
 
 describe('award row schema', () => {
@@ -201,6 +203,8 @@ describe('limitBreakdown', () => {
       dimension: 'activity_code',
       group_count: 3,
       groups: [group('R01', MULTIYEAR), group('R21')],
+      offset: 0,
+      next_offset: 2,
       shown: 2,
     });
   });
@@ -216,8 +220,33 @@ describe('limitBreakdown', () => {
     { what: 'equal to the count', limit: 3 },
     { what: 'above the count', limit: 500 },
   ])('keeps everything at a limit $what', ({ limit }) => {
-    expect(limitBreakdown(byCode, limit)).toEqual({ ...byCode, group_count: 3, shown: 3 });
-    expect(limitBreakdown(byYear, limit)).toEqual({ ...byYear, group_count: 3, shown: 3 });
+    for (const whole of [byCode, byYear]) {
+      expect(limitBreakdown(whole, limit)).toEqual({
+        ...whole,
+        group_count: 3,
+        shown: 3,
+        offset: 0,
+        next_offset: null,
+      });
+    }
+  });
+
+  it.each([
+    { source: byYear, last: '2021' },
+    { source: byCode, last: 'P30' },
+  ])('finishes $source.dimension without repeating groups', ({ source, last }) => {
+    const end = limitBreakdown(source, 2, 2);
+    expect(keys(end)).toEqual([last]);
+    expect(end).toMatchObject({ offset: 2, next_offset: null, group_count: 3, shown: 1 });
+    for (const offset of [3, 5]) {
+      expect(limitBreakdown(source, 2, offset)).toMatchObject({
+        offset,
+        next_offset: null,
+        group_count: 3,
+        shown: 0,
+        groups: [],
+      });
+    }
   });
 
   it('shows none of none for an empty breakdown', () => {
@@ -282,6 +311,8 @@ describe('renderBreakdown', () => {
     counts_overlap: true,
     dimension: 'funding_ic',
     group_count: 63,
+    offset: 0,
+    next_offset: 2,
     groups: [
       {
         award_amount_spread: { min: 1_234, p25: 123_456, p75: 456_789.5, max: 987_654 },
@@ -362,6 +393,7 @@ describe('renderBreakdown', () => {
     expect(caption).toContain('funding_ic');
     expect(caption).toMatch(/\b2 of 63\b/);
     expect(caption).toMatch(/overlap: yes/i);
+    expect(caption).toMatch(/offset: 0.*next offset: 2/i);
     // Without the blank line a reader takes the caption and the table for one paragraph.
     expect(blank).toBe('');
     const [separate = ''] = renderBreakdown({ ...FULL_BREAKDOWN, counts_overlap: false });
@@ -409,7 +441,7 @@ describe('renderBreakdown', () => {
 describe('renderAwardRows', () => {
   it('carries every column of every row under its name', () => {
     const [header = '', rule = '', full = '', empty = ''] = renderAwardRows([FULL_ROW, EMPTY_ROW]);
-    expect(rule).toMatch(/^\|(?: -+ \|){34}$/);
+    expect(rule).toMatch(/^\|(?: -+ \|){36}$/);
     const names = cellsOf(header);
     expect(Object.fromEntries(cellsOf(full).map((text, index) => [names[index], text]))).toEqual({
       activity_code: 'P30',
@@ -418,11 +450,13 @@ describe('renderAwardRows', () => {
       agency_code: 'NIH',
       appl_id: '10990077',
       award_amount: '$1,234,567',
+      award_notice_date: '2023-03-09',
       award_type: '5',
       budget_end: '2024-03-31',
       budget_start: '2023-04-01',
       congressional_district: 'ME-01',
       core_project_num: 'P30AG900077',
+      date_added: '2023-03-12',
       direct_cost: '$800,001',
       fiscal_year: '2023',
       funding_mechanism: 'Research Centers',
@@ -448,7 +482,7 @@ describe('renderAwardRows', () => {
       title: 'Tidal memory in invented molluscs',
     });
     // Three columns are never null: the id, the key made from it, and the year.
-    expect(cellsOf(empty)).toHaveLength(34);
+    expect(cellsOf(empty)).toHaveLength(36);
     expect(cellsOf(empty).filter((text) => text !== 'not reported')).toEqual([
       '10990078',
       '10990078',
@@ -472,9 +506,9 @@ describe('renderAwardRows', () => {
     const lines = renderAwardRows([text]);
     expect(lines).toHaveLength(4);
     const cells = cellsOf(lines[2] ?? '');
-    expect(cells).toHaveLength(34);
+    expect(cells).toHaveLength(36);
     // Every column but the id, the year, the three costs, and the two flags holds text.
-    expect(cells.filter((value) => value === inert)).toHaveLength(27);
+    expect(cells.filter((value) => value === inert)).toHaveLength(29);
   });
 
   it('writes no table at all without rows', () => {

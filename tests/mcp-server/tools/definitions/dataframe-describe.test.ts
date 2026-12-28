@@ -54,6 +54,8 @@ const COLUMNS = {
     'project_end DATE',
     'budget_start DATE',
     'budget_end DATE',
+    'award_notice_date DATE',
+    'date_added DATE',
   ],
   award_year_ics: [
     'appl_id INTEGER',

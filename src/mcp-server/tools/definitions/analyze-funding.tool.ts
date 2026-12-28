@@ -219,10 +219,10 @@ function multiyearNotice({
 
 /** A breakdown holds `group_limit` groups, which can be fewer than there are names. */
 const SEE_ALL_ORGANIZATIONS =
-  'group_by "organization" lists them all. Raise group_limit if it shows only some.';
+  'group_by "organization" lists them all. Follow next_offset with group_offset to see the rest.';
 
 const SEE_ALL_OPPORTUNITIES =
-  'group_by "opportunity_number" lists them all. Raise group_limit if it shows only some.';
+  'group_by "opportunity_number" lists them all. Follow next_offset with group_offset to see the rest.';
 
 /** What the notices about a finished cohort go by. */
 interface TotalsFacts {
@@ -357,18 +357,24 @@ interface Lists {
 }
 
 /** The lists of an answer that a limit cut short. Award-years left out whole, as `fact_limit` 0 asks, aren't one. */
-function cutLists({ award_years, breakdowns, staged, totals }: Lists): string[] {
-  const cut = (lists: readonly BreakdownOutput[], suffix = '') =>
-    lists
-      .filter(({ group_count, shown }) => shown < group_count)
-      .map(({ dimension }) => `by ${dimension}${suffix}`);
-  return [
-    ...(award_years.length > 0 && award_years.length < (totals?.award_years ?? 0)
-      ? ['award-years']
-      : []),
-    ...cut(breakdowns),
-    ...cut(staged?.combined_breakdowns ?? [], ' over all cohorts'),
-  ];
+function cutLists({ award_years, breakdowns, staged, totals }: Lists) {
+  const names: string[] = [];
+  if (award_years.length > 0 && award_years.length < (totals?.award_years ?? 0)) {
+    names.push('award-years');
+  }
+  // All breakdowns with another page share the same offset and limit.
+  let next: number | null = null;
+  for (const [lists, suffix] of [
+    [breakdowns, ''],
+    [staged?.combined_breakdowns ?? [], ' over all cohorts'],
+  ] as const) {
+    for (const { dimension, next_offset } of lists) {
+      if (next_offset === null) continue;
+      names.push(`by ${dimension}${suffix}`);
+      next = next_offset;
+    }
+  }
+  return { names, next };
 }
 
 function renderStaged(staged: z.infer<typeof stagedSchema> | null): string[] {
@@ -438,6 +444,14 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         itemDescription: 'One dimension.',
       }),
       group_limit: groupLimitInput.schema(gates),
+      group_offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(0)
+        .describe(
+          'Groups to skip in every breakdown. Use next_offset from a breakdown with more groups. Fiscal years page backwards from the latest, ascending within each page.',
+        ),
       fact_limit: factLimitInput.schema(gates),
       // The field is optional, so its type holds without it too.
       ...((canvasEnabled ? canvasInput : {}) as typeof canvasInput),
@@ -464,7 +478,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
       truncated: z
         .boolean()
         .describe(
-          'True when a breakdown or award_years was cut at its limit. Leaving award_years out with fact_limit 0 does not count.',
+          'True when a breakdown has more groups or award_years was cut at its limit. Leaving award_years out with fact_limit 0 does not count.',
         ),
       guidance: z.string().nullable().describe('What to call next, or null when nothing is left.'),
     }),
@@ -569,7 +583,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         reason: 'invalid_filter',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'An entry in org_names or opportunity_numbers holds no letter or digit.',
+        when: 'An entry in org_names or opportunity_numbers holds no letter or digit, or an opportunity entry is ambiguous or contains unsupported characters.',
         recovery:
           'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_analyze_funding again.',
         thrownBy: 'service',
@@ -637,7 +651,9 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
         const { breakdowns, totals } = aggregateAwards(set, dimensions);
         return {
           totals,
-          breakdowns: breakdowns.map((breakdown) => limitBreakdown(breakdown, groups.value)),
+          breakdowns: breakdowns.map((breakdown) =>
+            limitBreakdown(breakdown, groups.value, input.group_offset),
+          ),
         };
       };
       const own = rows && aggregate(rows);
@@ -691,12 +707,15 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
           combined_breakdowns: combined?.breakdowns ?? [],
           next_step: NEXT_STEP,
         },
-        guidance:
-          staged && !cohort.complete
-            ? `Read ${cohort.read_rows} of ${cohort.matched_rows} rows. Call nihreporter_analyze_funding again with the same filters and canvas_id ${staged.canvasId}. Totals appear once every row is read.`
-            : null,
       };
-      return { ...answer, truncated: cutLists(answer).length > 0 };
+      const { names, next } = cutLists(answer);
+      let guidance: string | null = null;
+      if (staged && !cohort.complete) {
+        guidance = `Read ${cohort.read_rows} of ${cohort.matched_rows} rows. Call nihreporter_analyze_funding again with the same filters and canvas_id ${staged.canvasId}. Totals appear once every row is read.`;
+      } else if (next !== null) {
+        guidance = `Call nihreporter_analyze_funding again with the same filters and group_by, using group_offset ${next}${staged ? ' and the returned canvas_id' : ''}.`;
+      }
+      return { ...answer, guidance, truncated: names.length > 0 };
     },
 
     format: ({ award_years, breakdowns, cohort, guidance, staged, totals, truncated }) => [
@@ -708,7 +727,7 @@ export function buildAnalyzeFundingTool(gates: ToolGates) {
           ...renderCohort(cohort),
           `**Guidance:** ${renderGuidance(guidance, staged?.canvas_id)}`,
           '',
-          `**Truncated:** ${truncated ? `yes: ${cutLists({ award_years, breakdowns, staged, totals }).join(', ')}` : 'no'}`,
+          `**Truncated:** ${truncated ? `yes: ${cutLists({ award_years, breakdowns, staged, totals }).names.join(', ')}` : 'no'}`,
           '',
           '### Totals',
           '',

@@ -28,6 +28,7 @@ describe('refusals', () => {
   describe('no_filters', () => {
     it.each<{ input: FilterInput; name: string }>([
       { name: 'nothing', input: {} },
+      { name: 'multiyear_only off', input: { multiyear_only: false } },
       { name: 'blanks only', input: { text: '  ', agencies: ['', ' '], org_names: '' } },
       { name: 'switches that are off', input: { active_only: false, match_all_categories: false } },
       {
@@ -391,6 +392,7 @@ describe('the schema', () => {
       'fiscal_years',
       'funding_mechanisms',
       'match_all_categories',
+      'multiyear_only',
       'opportunity_numbers',
       'org_countries',
       'org_match',

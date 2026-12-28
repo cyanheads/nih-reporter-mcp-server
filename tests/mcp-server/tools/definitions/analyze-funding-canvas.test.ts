@@ -73,6 +73,31 @@ function expectUnstaged(answer: Awaited<ReturnType<typeof analyze>>, because: Re
   expect(answer.text).toContain('Nothing was staged.');
 }
 
+it('keeps flagged awards distinct from an unrestricted cohort on the same canvas', async () => {
+  const flagged = fundedRow(1001, 20, { multiyear_award_flag: 'Y' });
+  const sparse = fundedRow(1002, 50, { multiyear_award_flag: null, award_notice_date: null });
+  nih.projects((request) =>
+    pageOf(request.body.criteria.multi_year_award_flag ? [flagged] : [flagged, sparse], request),
+  );
+  const all = await analyze({ ...FY2024, fact_limit: 0 });
+  const canvas_id = canvasOf(all);
+  const filtered = await analyze({ ...FY2024, canvas_id, multiyear_only: true });
+  expect(filtered.cohort.filters).toContainEqual({ filter: 'multiyear_only', values: ['true'] });
+  expect(filtered.text).toContain('multiyear_only: true');
+  expect(filtered.cohort.cohort_id).not.toBe(all.cohort.cohort_id);
+  expect(filtered.totals).toMatchObject({ total_award_amount: 20, multiyear_award_years: 1 });
+  const again = await analyze({ ...FY2024, canvas_id, multiyear_only: false });
+  expect(again.cohort).toEqual(all.cohort);
+  expect(again.totals).toMatchObject({ total_award_amount: 70, multiyear_unknown_award_years: 1 });
+  expect(nih.requests).toHaveLength(2);
+  expect(await rowsOf(canvas_id, 'SELECT COUNT(*) AS n FROM cohorts')).toEqual([{ n: '2' }]);
+  const sql = 'SELECT award_notice_date, date_added FROM award_years ORDER BY appl_id';
+  expect(await rowsOf(canvas_id, sql)).toEqual([
+    { award_notice_date: '2024-02-14', date_added: '2024-02-17' },
+    { award_notice_date: null, date_added: '2024-02-17' },
+  ]);
+});
+
 describe('where no canvas came up', () => {
   it('a cohort is totalled all the same', async () => {
     setCanvas(undefined);

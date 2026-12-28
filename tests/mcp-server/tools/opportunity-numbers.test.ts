@@ -37,6 +37,11 @@ describe('normalizeOpportunityNumber', () => {
     ['PAR-21-035', ['PAR-21-035']],
     ['par-21-035', ['par-21-035']],
     ['CA98-013', ['CA98-013']],
+    ['HL94-04B', ['HL94-04B']],
+    ['PSAA-084', ['PSAA-084']],
+    ['PA-20-185-*', ['PA-20-185-*']],
+    ['PA-20-185-', ['PA-20-185-']],
+    ['A--B', ['A--B']],
     ['PA-20-18', ['PA-20-18']],
     ['RFA-CA-21', ['RFA-CA-21']],
     ['PAR-21-*', ['PAR-21-*']],
@@ -51,7 +56,12 @@ describe('normalizeOpportunityNumber', () => {
     ['PAR - 21 - 035', ['PAR-21-035']],
     ['RFA CA 21 001', ['RFA-CA-21-001']],
     ['RFA-CA  21-001', ['RFA-CA-21-001']],
+    ['RFA-CA-21 001', ['RFA-CA-21-001']],
     ['PAR  21  *', ['PAR-21-*']],
+    ['PA-20-185 -', ['PA-20-185-']],
+    ['HL94 04B —', ['HL94-04B-']],
+    ['PAR 21 * -', ['PAR-21-*-']],
+    ['RFA CA 21 001 - *', ['RFA-CA-21-001-*']],
   ])('joins space-separated parts of %j with hyphens', (input, expected) => {
     expect(normalizeOpportunityNumber(input)).toEqual({ kind: 'joined', values: expected });
   });
@@ -63,6 +73,52 @@ describe('normalizeOpportunityNumber', () => {
     ['PAR-21-035 PAR-21-035', ['PAR-21-035']],
   ])('splits space-separated whole numbers in %j', (input, expected) => {
     expect(normalizeOpportunityNumber(input)).toEqual({ kind: 'split', values: expected });
+  });
+
+  it.each([' and ', ' OR ', ',', ', and ', '; ', '—', ' — ', ' ', '\n'])(
+    'keeps both sides of %j',
+    (separator) => {
+      const result = normalizeOpportunityNumber(`RFA-CA-21-001${separator}PAR 21-035`);
+      expect(result.values).toEqual(['RFA-CA-21-001', 'PAR-21-035']);
+    },
+  );
+
+  it.each([
+    ['CA98-013 HL94-04B', ['CA98-013', 'HL94-04B']],
+    ['RFA CA 21 001 and RFA-CA-21 002', ['RFA-CA-21-001', 'RFA-CA-21-002']],
+    ['PAR—21—035—PA—20—185', ['PAR-21-035', 'PA-20-185']],
+    ['PA-20-185 (COVID-19)', ['PA-20-185']],
+    ['PA-20-185 (R01)', ['PA-20-185']],
+    ['PA-20-185 (Parent R01 Clinical Trial Required)', ['PA-20-185']],
+    ['RFA-CA-21 PA-20-185', ['RFA-CA-21', 'PA-20-185']],
+    ['PA-20 PAR-21', ['PA-20', 'PAR-21']],
+    ['PA-20-185 PAR-21', ['PA-20-185', 'PAR-21']],
+    ['RFA-CA-21 PA-20', ['RFA-CA-21', 'PA-20']],
+    ['PA-20-185 and PSAA-084 -', ['PA-20-185', 'PSAA-084-']],
+    ['(PA-20-185)', ['PA-20-185']],
+    ['RFA-CA-21-001 and RFA-CA-21-002', ['RFA-CA-21-001', 'RFA-CA-21-002']],
+    ['PA-20-185 (Parent R01) and PAR-21-*', ['PA-20-185', 'PAR-21-*']],
+  ] as const)('distinguishes numbers and labels in %j', (input, values) => {
+    expect(normalizeOpportunityNumber(input).values).toEqual(values);
+  });
+
+  it.each([
+    'PA-20-185 (RFA-CA-21)',
+    'PA-20-185 (CA98)',
+    'PA-20-185 (ca98)',
+    'PA-20-185 (PAR97)',
+    'PA-20-185 (21-035)',
+    'PA-20-185 (94—04B)',
+    'PA-20-185 (21 035)',
+    'PA-20-185 (035)',
+    'PA-20-185 COVID-19',
+    'PA-20-185 (PAR-21)',
+    'PA-20-185 (HL94-04B)',
+    'PA-20-185 (PSAA 084)',
+    'PAR-21-035 and 2024-12-27',
+    'PA-20-185 (R01) or',
+  ])('does not silently drop a possible filter in %j', (input) => {
+    expect(normalizeOpportunityNumber(input).kind).toBe('invalid');
   });
 });
 

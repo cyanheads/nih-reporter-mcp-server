@@ -5,7 +5,7 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { projectRows } from '../../fixtures/source-rows.js';
 import { useFakeClock } from '../../helpers/fake-clock.js';
@@ -169,7 +169,7 @@ describe('a study section', () => {
     const name = fc.string({ unit: fc.constantFrom(...'ab ,&-'), maxLength: 12 });
     const panel = fc.constantFrom('', '-SRB-K(O2)', '-EMNR-W(10)B', ' 50', '(01)');
     await fc.assert(
-      fc.asyncProperty(name, code, panel, async (title, srgCode, number) => {
+      fc.property(name, code, panel, async (title, srgCode, number) => {
         const { filters } = await resolve({ study_sections: [`${title}[${srgCode}${number}]`] });
         expect(filters.study_sections).toEqual([srgCode]);
       }),

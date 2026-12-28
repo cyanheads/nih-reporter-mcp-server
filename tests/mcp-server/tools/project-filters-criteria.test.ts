@@ -4,7 +4,7 @@
  * @module tests/mcp-server/tools/project-filters-criteria.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   appliedFilters,
@@ -73,6 +73,12 @@ const cases: Case[] = [
     input: { active_only: true },
     criteria: { include_active_projects: true },
     applied: { active_only: ['true'] },
+  },
+  {
+    name: 'multiyear_only',
+    input: { multiyear_only: true },
+    criteria: { multi_year_award_flag: true },
+    applied: { multiyear_only: ['true'] },
   },
   {
     name: 'agencies, administering by default',
@@ -211,7 +217,9 @@ const cases: Case[] = [
   {
     name: 'a date range on project_start',
     input: { date_filters: [{ field: 'project_start', from: '2023-10-01', to: '2024-09-30' }] },
-    criteria: { project_start_date: { from_date: '2023-10-01', to_date: '2024-09-30' } },
+    criteria: {
+      project_start_date: { from_date: '2023-10-01', to_date: '2024-09-30T23:59:59.999' },
+    },
     applied: { date_filters: ['project_start from 2023-10-01 to 2024-09-30'] },
   },
   {
@@ -223,13 +231,13 @@ const cases: Case[] = [
   {
     name: 'an open start on award_notice',
     input: { date_filters: [{ field: 'award_notice', to: '2024-02-29' }] },
-    criteria: { award_notice_date: { from_date: '', to_date: '2024-02-29' } },
+    criteria: { award_notice_date: { from_date: '', to_date: '2024-02-29T23:59:59.999' } },
     applied: { date_filters: ['award_notice to 2024-02-29'] },
   },
   {
     name: 'one day on date_added',
     input: { date_filters: [{ field: 'date_added', from: '2024-02-17', to: '2024-02-17' }] },
-    criteria: { date_added: { from_date: '2024-02-17', to_date: '2024-02-17' } },
+    criteria: { date_added: { from_date: '2024-02-17', to_date: '2024-02-17T23:59:59.999' } },
     applied: { date_filters: ['date_added from 2024-02-17 to 2024-02-17'] },
   },
 ];
@@ -433,8 +441,8 @@ describe('several filters together', () => {
       org_states: ['MN'],
       award_amount_range: { min_amount: 5, max_amount: 5 },
       project_start_date: { from_date: '2020-01-01', to_date: '' },
-      project_end_date: { from_date: '', to_date: '2030-01-01' },
-      award_notice_date: { from_date: '2023-01-01', to_date: '2023-12-31' },
+      project_end_date: { from_date: '', to_date: '2030-01-01T23:59:59.999' },
+      award_notice_date: { from_date: '2023-01-01', to_date: '2023-12-31T23:59:59.999' },
       date_added: { from_date: '2023-01-01', to_date: '' },
     });
     expect(applied).toEqual({
@@ -461,7 +469,7 @@ describe('several filters together', () => {
     });
   });
 
-  it('never asks for active awards and fiscal years at once', () => {
+  it('never asks for active awards and fiscal years at once', async () => {
     const input = fc.record(
       {
         active_only: fc.boolean(),
@@ -472,7 +480,7 @@ describe('several filters together', () => {
       { requiredKeys: [] },
     );
     let sent = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(input, (given) => {
         const filters = filtersFrom(given);
         try {
@@ -497,6 +505,7 @@ describe('filters that are not in effect', () => {
 
   it.each<{ input: FilterInput; name: string }>([
     { name: 'booleans that are false', input: { active_only: false, match_all_categories: false } },
+    { name: 'no multi-year restriction', input: { multiyear_only: false } },
     {
       name: 'an input that only qualifies one that is missing',
       input: { text_operator: 'or', text_fields: ['title'], org_match: 'exact' },
@@ -515,7 +524,12 @@ describe('filters that are not in effect', () => {
     ) as FilterInput;
     // A form sends its switches as booleans, and leaves a number it doesn't have out.
     const { award_amount_max: _max, award_amount_min: _min, ...texts } = blankForm;
-    const filters = filtersFrom({ ...texts, active_only: false, match_all_categories: false });
+    const filters = filtersFrom({
+      ...texts,
+      active_only: false,
+      match_all_categories: false,
+      multiyear_only: false,
+    });
     expect(toCriteria(filters)).toEqual({});
     expect(appliedFilters(filters)).toEqual([]);
   });

@@ -11,7 +11,6 @@ import { SPENDING_CATEGORY_BY_ID } from '@/data/spending-categories.js';
 import {
   type AwardRow,
   cleanText,
-  dateOnly,
   includeFields,
   personName,
   toAwardRow,
@@ -98,6 +97,8 @@ export const projectRowSchema = z
     project_end: award.project_end,
     budget_start: award.budget_start,
     budget_end: award.budget_end,
+    award_notice_date: award.award_notice_date,
+    date_added: award.date_added,
     opportunity_number: award.opportunity_number,
     study_section: z
       .object({ code: award.study_section, name: award.study_section_name })
@@ -111,7 +112,7 @@ export const projectRowSchema = z
       .string()
       .nullable()
       .describe(
-        "The applicant's abstract in full, or null when it was not asked for or none is recorded.",
+        'Full abstract from RePORTER, or null when it was not asked for or none is recorded.',
       ),
     spending_categories: z
       .array(
@@ -156,7 +157,7 @@ export const projectRecordSchema = projectRowSchema
   .extend({
     // Always read here, unlike on a search row.
     abstract: projectRowSchema.shape.abstract.describe(
-      "The applicant's abstract in full, or null when none is recorded.",
+      'Full abstract from RePORTER, or null when none is recorded.',
     ),
     spending_categories: projectRowSchema.shape.spending_categories.describe(
       'NIH spending (RCDC) categories of the award, or null when NIH has assigned none.',
@@ -168,7 +169,7 @@ export const projectRecordSchema = projectRowSchema
       .string()
       .nullable()
       .describe(
-        "The applicant's public health relevance statement in full, or null when none is recorded.",
+        'Full public health relevance statement from RePORTER, or null when none is recorded.',
       ),
     preferred_terms: z
       .array(z.string().describe('One term.'))
@@ -208,10 +209,6 @@ export const projectRecordSchema = projectRowSchema
       .describe(
         'Institutes and centers that paid for the award, or null when RePORTER has no funder detail.',
       ),
-    award_notice_date: z
-      .string()
-      .nullable()
-      .describe('Date of the notice of award (YYYY-MM-DD), or null when none is recorded.'),
     congressional_district: award.congressional_district,
     assistance_listing: z
       .string()
@@ -219,10 +216,6 @@ export const projectRecordSchema = projectRowSchema
       .describe(
         'Federal assistance listing (CFDA) number, such as 93.394, or null when none is recorded.',
       ),
-    date_added: z
-      .string()
-      .nullable()
-      .describe('Date the row was added to RePORTER (YYYY-MM-DD), or null when none is recorded.'),
   })
   .describe('One award-year in full.');
 
@@ -234,10 +227,12 @@ export const PROJECT_ROW_FIELDS = includeFields([
   'agency_code',
   'agency_ic_admin',
   'award_amount',
+  'award_notice_date',
   'award_type',
   'budget_end',
   'budget_start',
   'core_project_num',
+  'date_added',
   'full_study_section',
   'funding_mechanism',
   'is_active',
@@ -276,10 +271,8 @@ export const PROJECT_RECORD_FIELDS: readonly string[] = [
   ...Object.values(OPTIONAL_ROW_FIELDS).flat(),
   ...includeFields([
     'agency_ic_fundings',
-    'award_notice_date',
     'cfda_code',
     'cong_dist',
-    'date_added',
     'direct_cost_amt',
     'indirect_cost_amt',
     'phr_text',
@@ -319,6 +312,8 @@ export function toProjectRow(row: UpstreamProject): ProjectRow {
     project_end: awardRow.project_end,
     budget_start: awardRow.budget_start,
     budget_end: awardRow.budget_end,
+    award_notice_date: awardRow.award_notice_date,
+    date_added: awardRow.date_added,
     opportunity_number: awardRow.opportunity_number,
     study_section: nullIfEmpty({
       code: awardRow.study_section,
@@ -352,10 +347,8 @@ export function toProjectRecord(row: UpstreamProject): ProjectRecord {
       fiscal_year: funder.fy ?? null,
       total_cost: funder.total_cost ?? null,
     })),
-    award_notice_date: dateOnly(row.award_notice_date),
     congressional_district: cleanText(row.cong_dist),
     assistance_listing: cleanText(row.cfda_code),
-    date_added: dateOnly(row.date_added),
   };
 }
 
@@ -434,7 +427,6 @@ export function renderProjectRecord(record: ProjectRecord): string[] {
     ...headLines(record),
     `- **Direct cost:** ${usd(record.direct_cost)} · **Indirect cost:** ${usd(record.indirect_cost)}`,
     `- **Funders:** ${list(record.funding_ics, renderFunder)}`,
-    `- **Award notice:** ${inline(record.award_notice_date)} · **Added to RePORTER:** ${inline(record.date_added)}`,
     `- **Congressional district:** ${inline(record.congressional_district)} · **Assistance listing:** ${inline(record.assistance_listing)}`,
     `- **Preferred terms:** ${list(record.preferred_terms, inline)}`,
     ...bodyLines(record),
@@ -456,6 +448,7 @@ function headLines(row: ProjectRow): string[] {
       : `- **Organization:** ${inline(org.name)} · **Department:** ${inline(org.department)} · **City:** ${inline(org.city)} · **State:** ${inline(org.state)} · **Country:** ${inline(org.country)} · **IPF code:** ${inline(org.ipf_code)} · **Type code:** ${inline(org.type_code)} · **Type name:** ${inline(org.type_name)} · **UEI:** ${inline(org.uei)}`,
     `- **Agency:** ${inline(row.agency_code)} · **Administering IC:** ${ic === null ? NOT_REPORTED : `${inline(ic.abbreviation)} (code ${inline(ic.code)}, name ${inline(ic.name)})`}`,
     `- **Project start:** ${inline(row.project_start)} · **Project end:** ${inline(row.project_end)} · **Budget start:** ${inline(row.budget_start)} · **Budget end:** ${inline(row.budget_end)}`,
+    `- **Award notice:** ${inline(row.award_notice_date)} · **Added to RePORTER:** ${inline(row.date_added)}`,
     `- **Opportunity number:** ${inline(row.opportunity_number)} · **Study section:** ${section === null ? NOT_REPORTED : `${inline(section.code)} (name ${inline(section.name)})`}`,
     `- **RePORTER page:** ${row.url === null ? NOT_REPORTED : markdownLink('project details', row.url)}`,
   ];
@@ -493,9 +486,9 @@ function list<T>(items: readonly T[] | null, render: (item: T) => string): strin
   return items.length === 0 ? 'none' : items.map(render).join('; ');
 }
 
-/** Applicant-written text under its label, quoted so that nothing in it reads as this server's own words. */
+/** RePORTER can mix applicant and reviewer text in a single abstract. */
 function prose(label: string, text: string | null): string[] {
   return text === null
     ? [`**${label}:** ${NOT_REPORTED}`, '']
-    : [`**${label}** (written by the applicant):`, '', ...blockQuote(text), ''];
+    : [`**${label}** (from RePORTER):`, '', ...blockQuote(text), ''];
 }

@@ -156,7 +156,7 @@ describe('the values', () => {
     const [block] = content;
     const row = block?.type === 'text' ? block.text.split('\n').at(4) : undefined;
     // Two cells, and a space at the start of a line as an entity, which no reader trims.
-    expect(cellsOf(String(row))).toEqual(['a \\| b<br>&#32;&#32;\\*c\\*', 'end']);
+    expect(cellsOf(String(row))).toEqual(['a \\| b<br>&#32; \\*c\\*', 'end']);
   });
 
   it.each(HOSTILE_LINES)('cannot turn into markup: $name', async ({ inert, raw }) => {
@@ -185,6 +185,13 @@ describe('the columns', () => {
     ]);
   });
 
+  it('keeps explicit aliases that resemble generated suffixes', async () => {
+    const answer = await select('SELECT 1 AS x, 2 AS "x:1", 3 AS x_1');
+    expect(answer.columns).toEqual(['x', 'x:1', 'x_1']);
+    expect(answer.rows).toEqual([{ x: 1, 'x:1': 2, x_1: 3 }]);
+    expect(tableOf(answer)).toEqual(['| x | x:1 | x_1 |', '| --- | --- | --- |', '| 1 | 2 | 3 |']);
+  });
+
   it('are numbered when a name comes more than once', async () => {
     const answer = await select(
       'SELECT a.appl_id, i.appl_id, i.amount, i.amount FROM award_years a JOIN award_year_ics i USING (appl_id) WHERE a.appl_id = 1001',
@@ -197,6 +204,7 @@ describe('the columns', () => {
 
   it.each([
     { name: 'a repeat that lands on a name of its own', sql: 'SELECT 1 AS a, 2 AS a, 3 AS "a:1"' },
+    { name: 'a collision with no rows', sql: 'SELECT 1 AS a, 2 AS a, 3 AS "a:1" WHERE false' },
     { name: 'a name no object can have', sql: 'SELECT 1 AS "__proto__", 2 AS b' },
   ])('are refused when one would hide another: $name', async ({ sql }) => {
     const error = await failureOf(buildFundingTools().query, { canvas_id, sql });

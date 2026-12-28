@@ -35,6 +35,11 @@ export function plainPunctuation(text: string): string {
     .replace(/[\u2010-\u2013\u2212]/g, '-');
 }
 
+/** In identifiers and organization names an em dash can stand for a hyphen. In search prose it can separate clauses. */
+export function identifierHyphens(value: string): string {
+  return value.replaceAll('—', '-');
+}
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);

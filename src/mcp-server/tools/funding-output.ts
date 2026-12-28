@@ -166,10 +166,18 @@ export const breakdownSchema = z
     groups: z
       .array(fundingGroupSchema)
       .describe(
-        'Groups with the largest total amount first, or fiscal years in order, where a cut list keeps the latest.',
+        'Groups with the largest total amount first, or fiscal years in ascending order within each page, latest years on the first page.',
       ),
     group_count: z.number().int().describe('Groups in the whole breakdown.'),
     shown: z.number().int().describe('Groups listed here.'),
+    offset: z.number().int().describe('Zero-based group_offset requested for this page.'),
+    next_offset: z
+      .number()
+      .int()
+      .nullable()
+      .describe(
+        'Send as group_offset for the next page, or null when no groups remain in this breakdown.',
+      ),
     counts_overlap: z
       .boolean()
       .describe(
@@ -180,16 +188,17 @@ export const breakdownSchema = z
 
 export type BreakdownOutput = z.infer<typeof breakdownSchema>;
 
-/** Cuts a breakdown to `limit` groups: the largest ones, or the latest years when it is by fiscal year. */
-export function limitBreakdown(breakdown: Breakdown, limit: number): BreakdownOutput {
+/** Count from the latest year backwards, preserving chronological order within each page. */
+export function limitBreakdown(breakdown: Breakdown, limit: number, offset = 0): BreakdownOutput {
   const { groups } = breakdown;
-  const shown = Math.min(limit, groups.length);
+  const shown = Math.min(limit, Math.max(0, groups.length - offset));
+  const start =
+    breakdown.dimension === 'fiscal_year' ? Math.max(0, groups.length - offset - shown) : offset;
   return {
     ...breakdown,
-    groups:
-      breakdown.dimension === 'fiscal_year'
-        ? groups.slice(groups.length - shown)
-        : groups.slice(0, shown),
+    groups: groups.slice(start, start + shown),
+    offset,
+    next_offset: offset + shown < groups.length ? offset + shown : null,
     group_count: groups.length,
     shown,
   };
@@ -244,13 +253,21 @@ function renderSpread(spread: AwardAmountSpread | null): string {
 }
 
 /** A breakdown as a table under a line that says how much of it is shown. */
-export function renderBreakdown(breakdown: BreakdownOutput): string[] {
-  const { dimension, groups, group_count, shown, counts_overlap } = breakdown;
+export function renderBreakdown(breakdown: BreakdownOutput | Breakdown): string[] {
+  const { dimension, groups, counts_overlap } = breakdown;
+  const count =
+    'shown' in breakdown
+      ? `${breakdown.shown} of ${breakdown.group_count}`
+      : `${groups.length} of ${groups.length}`;
+  const page =
+    'offset' in breakdown
+      ? ` Offset: ${breakdown.offset}. Next offset: ${breakdown.next_offset ?? 'none'}.`
+      : '';
   const overlap = counts_overlap
     ? 'yes, an award-year counts once under each of its funders'
     : 'no';
   return [
-    `**By ${dimension}:** ${shown} of ${group_count} groups shown. Counts overlap: ${overlap}.`,
+    `**By ${dimension}:** ${count} groups shown. Counts overlap: ${overlap}.${page}`,
     '',
     ...table(
       [

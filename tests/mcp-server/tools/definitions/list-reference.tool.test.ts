@@ -136,13 +136,15 @@ describe('with the clamp off', () => {
 });
 
 describe('the definition', () => {
-  it('is closed to the world, read-only, and declares no errors', () => {
+  it('is closed to the world, read-only, and declares the malformed filter error', () => {
     expect(clamping.annotations).toEqual({
       idempotentHint: true,
       openWorldHint: false,
       readOnlyHint: true,
     });
-    expect(clamping.errors).toBeUndefined();
+    expect(clamping.errors).toMatchObject([
+      { reason: 'invalid_filter', code: JsonRpcErrorCode.ValidationError },
+    ]);
   });
 });
 
@@ -306,7 +308,50 @@ describe('the filter', () => {
     expect((await look({ topic: 'states', filter })).data.total).toBe(56);
   });
 
-  it.each(['moonbeams', 'cancer moonbeams', '???'])(
+  it.each(['???', '\u0301', '— —'])(
+    'refuses a wordless code filter %j only on code topics',
+    async (filter) => {
+      const result = await runToolContract(clamping, { topic: 'ics', filter });
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: 'invalid_filter',
+            recovery: { hint: expect.stringContaining('letter or digit') },
+          },
+        },
+      });
+      expect(JSON.stringify(result.content)).toContain('letter or digit');
+      expect((await look({ topic: 'identifiers', filter })).data.text).toContain(
+        'Core project number',
+      );
+    },
+  );
+
+  it.each([
+    ['states', 'New-York', ['NY']],
+    ['states', 'New—York', ['NY']],
+    ['funding_mechanisms', 'research-centers', ['RC']],
+    ['spending_categories', 'chronic‑fatigue', ['170']],
+    ['spending_categories', 'ME/CFS', ['170']],
+    ['countries', 'Guinea-Bissau', ['GUINEA-BISSAU']],
+    ['activity_codes', 'T-32', ['T32']],
+    ['activity_codes', 'R-01', ['R01']],
+    ['activity_codes', 'T-99', []],
+    ['activity_codes', 'R-X', []],
+    ['activity_codes', 'A-A', []],
+  ] as const)('interprets %s filter %j without widening codes', async (topic, filter, codes) => {
+    const answer = await look({ topic, filter });
+    expect(codesOf(answer)).toEqual(codes);
+    for (const code of codes) expect(answer.text).toContain(code);
+  });
+
+  it('uses the full match count before applying the page offset', async () => {
+    const { data } = await look({ topic: 'states', filter: 'New-York', offset: 1 });
+    expect(data).toMatchObject({ entries: [], total: 1, next_offset: null });
+    expect(data.notice).toContain('past the last');
+  });
+
+  it.each(['moonbeams', 'cancer moonbeams', 'moon-beams'])(
     'answers %j, which fits nothing, with an empty page and the topics to try',
     async (filter) => {
       const { data, text } = await look({ topic: 'ics', filter });

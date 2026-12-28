@@ -10,7 +10,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getCanvas, setCanvas } from '@/services/canvas-accessor.js';
 import { SECRET_PATH, startCanvas, useCanvas } from '../../../helpers/canvas.js';
-import { buildFundingTools, failureOf, rowsOf } from '../../../helpers/funding-tools.js';
+import { buildFundingTools, failureOf, rowsOf, runSql } from '../../../helpers/funding-tools.js';
 import { stageSmallCanvas } from '../../../helpers/staged-canvas.js';
 
 useCanvas({ shared: true });
@@ -79,6 +79,7 @@ describe('a statement that is no single SELECT over staged tables', () => {
     },
     { sql: "SELECT * FROM '/etc/passwd'", reason: 'sql_read_only', says: FILE },
     { sql: "SELECT * FROM 'data.parquet'", reason: 'sql_read_only', says: FILE },
+    { sql: "SELECT 1 AS histogram FROM 'data.parquet'", reason: 'sql_read_only', says: FILE },
     { sql: "SELECT * FROM read_csv('/etc/passwd')", reason: 'denied_function', says: /read_csv/ },
     { sql: "SELECT read_text('/etc/passwd') AS t", reason: 'denied_function', says: /read_text/ },
     { sql: "SELECT * FROM glob('/etc/*')", reason: 'denied_function', says: /glob/ },
@@ -123,6 +124,22 @@ describe('a statement that is no single SELECT over staged tables', () => {
     expect(/PIVOT/.test(error.message)).toBe(sql.startsWith('PIVOT'));
     // A name the caller typed is no news to them.
     expect(error.text.replace('temp_directory', '')).not.toMatch(HOST_DETAIL);
+  });
+
+  it.each(['histogram', 'histogram_values'])('shows a staged source for %s', async (name) => {
+    for (const [source, reason] of [
+      ["'memory.main.award_years'", 'sql_read_only'],
+      ["'award_' || 'years'", 'denied_function'],
+    ]) {
+      const error = await refusalOf(`SELECT * FROM ${name}(${source}, fiscal_year)`);
+      expect(error.data).toMatchObject({ reason, recovery: { hint: ONE_SELECT } });
+      expect(error.message).toContain(`${name}(award_years, fiscal_year)`);
+      expect(error.text).toContain(error.message);
+    }
+    for (const source of ['award_years', 'memory.main.award_years', "'main.award_years'"]) {
+      const rows = await rowsOf(canvas_id, `SELECT * FROM ${name}(${source}, fiscal_year)`);
+      expect(rows.map((row) => row.count).toSorted()).toEqual(['1', '2', '3']);
+    }
   });
 
   it('leaves the canvas as it was', async () => {
@@ -191,6 +208,14 @@ describe('a SELECT that cannot run', () => {
     expect(error.text).toContain(error.message);
   });
 
+  it('explains a type mismatch without listing every candidate signature', async () => {
+    const error = await refusalOf('SELECT fiscal_year,\n  org_name + 1 FROM award_years');
+    expect(error.data.reason).toBe('invalid_sql');
+    expect(error.message).toMatch(/cast.*\(line 2\)$/i);
+    expect(error.text).toContain(error.message);
+    expect(error.text).not.toMatch(/Candidate functions|LINE 2/);
+  });
+
   it('is told which line is wrong when it has several', async () => {
     const error = await refusalOf('SELECT fiscal_year,\n  amount\nFROM award_years');
     expect(error.message).toMatch(/"amount" not found/);
@@ -255,43 +280,53 @@ describe('a query that needs more memory than the canvas has', () => {
     await small.shutdown(createMockContext());
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
-      data: { reason: 'sql_execution_error', recovery: { hint: FIX_EXPRESSION } },
+      data: {
+        reason: 'sql_execution_error',
+        recovery: { hint: 'Filter or aggregate before joining, and return fewer columns.' },
+      },
     });
+    expect(error.text).not.toContain('Fix the expression');
     expect(error.message).toMatch(/needs more memory.*[Ff]ilter or aggregate/);
     expect(JSON.stringify(error)).not.toMatch(HOST_DETAIL);
     expect(JSON.stringify(error)).not.toMatch(/\b64\b|\bMiB\b|\bMB\b/);
   });
 });
 
-describe('a result too large to send', () => {
-  const refuses = async (sql: string) => {
-    const error = await failureOf(tool, { canvas_id, row_limit: 10_000, sql });
-    expect(error).toMatchObject({
-      code: JsonRpcErrorCode.ValidationError,
-      data: { reason: 'sql_execution_error' },
-    });
-    expect(error.message).toMatch(/50 million characters.*fewer columns or rows, or aggregate/);
-    expect(error.text.length).toBeLessThan(1000);
-  };
-
-  it.each([
-    { name: 'one long text', sql: "SELECT repeat('x', 50000001) AS x" },
-    { name: 'many texts', sql: "SELECT repeat('x', 10000) || range AS x FROM range(6000)" },
-  ])('is refused with a way to make it smaller: $name', ({ sql }) => refuses(sql));
-
-  // The engine takes long to hand over lists of this length, so they are given in its place.
-  it.each([
-    { name: 'short texts, whose quotes and commas count', list: Array(12_500_001).fill('x') },
-    { name: 'numbers', list: Array(2_500_001).fill(1) },
-    { name: 'lists in lists', list: Array(2_501).fill(Array(1_000).fill(null)) },
-  ])('counts what is inside a list: $name', async ({ list }) => {
-    answerSelect(async () => ({ columns: ['list'], rowCount: 1, rows: [{ list }] }));
-    await refuses(ANY_SELECT);
+describe('wide results within row_limit', () => {
+  it('returns every row and its complete text', async () => {
+    const result = await runSql(
+      canvas_id,
+      "SELECT repeat('x', 10000) || range AS x FROM range(6101)",
+      10_000,
+    );
+    expect(result.row_count).toBe(6101);
+    expect(result.truncated).toBe(false);
+    expect(result.rows).toHaveLength(6101);
+    const prefix = 'x'.repeat(10_000);
+    const lines = result.text.split('\n').filter((line) => line.startsWith('| xx'));
+    expect(lines).toHaveLength(6101);
+    expect(
+      result.rows.every(({ x }, i) => x === `${prefix}${i}` && lines[i] === `| ${prefix}${i} |`),
+    ).toBe(true);
   });
 
-  it('is sent whole when it is just small enough', async () => {
-    const [row] = await rowsOf(canvas_id, "SELECT repeat('x', 1000000) AS x");
-    expect(String(row?.x)).toHaveLength(1_000_000);
+  it.each([1_000_000, 50_000_001])('keeps a single value of %i characters', async (size) => {
+    const result = await runSql(canvas_id, `SELECT repeat('x', ${size}) AS x`);
+    expect(result.rows[0]?.x).toHaveLength(size);
+    expect(result.text.includes('x'.repeat(size))).toBe(true);
+  });
+
+  it('keeps nested lists in one row on both surfaces', async () => {
+    const list = Array(2_501).fill(Array(1_000).fill(null));
+    answerSelect(async () => ({ columns: ['list'], rowCount: 1, rows: [{ list }] }));
+    const result = await runSql(canvas_id, ANY_SELECT);
+    expect(result.row_count).toBe(1);
+    expect(result.truncated).toBe(false);
+    const expected = `[${Array(2_501)
+      .fill(`[${'null,'.repeat(999)}null]`)
+      .join(',')}]`;
+    expect(JSON.stringify(result.rows[0]?.list) === expected).toBe(true);
+    expect(result.text.includes(expected)).toBe(true);
   });
 });
 

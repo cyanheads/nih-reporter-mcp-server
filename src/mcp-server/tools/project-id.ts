@@ -8,7 +8,7 @@
 import { ACTIVITY_CODES } from '@/data/activity-codes.js';
 import { AGENCIES } from '@/data/agencies.js';
 import { ICS } from '@/data/ics.js';
-import { plainPunctuation } from './optional-input.js';
+import { identifierHyphens, plainPunctuation } from './optional-input.js';
 
 /** What every way of naming a grant gives. */
 interface GrantParts {
@@ -351,7 +351,7 @@ export function zeroFilledContractCore(base: string): string | null {
  *   which would be lost.
  */
 export function parseProjectId(input: string): ProjectId | null {
-  const text = plainPunctuation(input).toUpperCase().replace(/\s+/g, ' ').trim();
+  const text = identifierHyphens(plainPunctuation(input)).toUpperCase().replace(/\s+/g, ' ').trim();
   const value = text.replaceAll(' ', '');
 
   const digits = (APPL_ID.exec(value) ?? PROJECT_PAGE.exec(value))?.[1];

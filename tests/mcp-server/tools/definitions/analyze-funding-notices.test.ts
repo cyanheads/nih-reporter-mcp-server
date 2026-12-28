@@ -10,7 +10,12 @@ import { contractYear, organization } from '../../../fixtures/lookup-rows.js';
 import type { SourceProject } from '../../../fixtures/source-rows.js';
 import { spendCall, stopClock, useCanvas } from '../../../helpers/canvas.js';
 import { pageOf, useFakeNih } from '../../../helpers/fake-nih.js';
-import { type Analysis, analyze } from '../../../helpers/funding-tools.js';
+import {
+  type Analysis,
+  analyze,
+  buildFundingTools,
+  failureOf,
+} from '../../../helpers/funding-tools.js';
 import { serve } from '../../../helpers/nih-source.js';
 
 useCanvas();
@@ -291,6 +296,22 @@ describe('a name given only in the possessive', () => {
 });
 
 describe('text with exclusion signs or wildcards', () => {
+  it.each([true, false])('warns when lowercase not was ignored (complete %s)', async (complete) => {
+    if (complete) nih.projects([fundedRow(1001, 10)]);
+    else {
+      stopClock();
+      nih.projects((request) => {
+        spendCall();
+        return pageOf(fundedRows(1001, 600, 10), request);
+      });
+    }
+    const answer = await analyze({ text: 'cancer not breast*', text_operator: 'or' });
+    expect(answer.cohort.complete).toBe(complete);
+    expect(answer.notice).toContain('NOT with text_operator "advanced"');
+    expect(answer.notice).toContain('wildcards');
+    expect(answer.text).toContain(`> ${answer.notice}`);
+  });
+
   it('emits exclusion and wildcard notices on complete cohorts without refusing', async () => {
     nih.projects([fundedRow(1001, 10)]);
     const excl = await analyze({ text: 'cancer -breast' });
@@ -330,6 +351,50 @@ describe('text with exclusion signs or wildcards', () => {
 });
 
 describe('an opportunity number that matches several or only as a partial/wildcard', () => {
+  it('retains a trailing hyphen in the criteria and unmatched values', async () => {
+    nih.projects([]);
+    const answer = await analyze({ opportunity_numbers: ['PA 20 185 -'] });
+    expect(nih.requests[0]?.body.criteria.opportunity_numbers).toEqual(['PA-20-185-']);
+    expect(answer.unmatched_values).toContainEqual({
+      filter: 'opportunity_numbers',
+      value: 'PA-20-185-',
+    });
+    expect(answer.text).toContain('PA-20-185-');
+  });
+
+  it('sends a pasted grant, name and annotated opportunity without broadening the cohort', async () => {
+    nih.projects([]);
+    const answer = await analyze({
+      project_nums: ['1R01CA900001—01'],
+      org_names: ['Carolina—Chapel'],
+      opportunity_numbers: ['PAR—21—035 (R01)'],
+    });
+    expect(nih.requests[0]?.body.criteria).toMatchObject({
+      project_nums: ['R01CA900001'],
+      org_names: ['Carolina-Chapel'],
+      opportunity_numbers: ['PAR-21-035'],
+    });
+    expect(answer.code_resolution).toContainEqual(
+      expect.objectContaining({ sent_as: 'PAR-21-035', note: expect.stringContaining('R01') }),
+    );
+    expect(answer.text).toContain('PAR-21-035');
+    expect(answer.unmatched_values).toContainEqual({
+      filter: 'opportunity_numbers',
+      value: 'PAR-21-035',
+    });
+  });
+
+  it.each([
+    [{ org_countries: ['USA', '\u0308'] }, 'unknown_code'],
+    [{ opportunity_numbers: ['PA-20-185', '(R01)'] }, 'invalid_filter'],
+    [{ opportunity_numbers: ['PA-20-185 (CA98)'] }, 'invalid_filter'],
+  ] as const)('refuses %j before any request', async (input, reason) => {
+    nih.projects([]);
+    const error = await failureOf(buildFundingTools().analyze, input);
+    expect(error.data.reason).toBe(reason);
+    expect(error.text).toContain(reason);
+    expect(nih.requests).toHaveLength(0);
+  });
   it('names matched opportunity numbers with counts and caps at 10 with group_by pointer', async () => {
     const numbers = Array.from({ length: 12 }, (_, i) => `PA-20-18${i}`);
     nih.projects(
@@ -401,7 +466,7 @@ describe('an organization name that finds several organizations', () => {
     expectNotice(
       await analyze({ ...FY2024, org_names: ['GULLHAVEN CENTER'] }),
       '"GULLHAVEN CENTER" matches 38 organizations: GULLHAVEN CENTER 10 (1 award-year), GULLHAVEN CENTER 11 (1), GULLHAVEN CENTER 12 (1), GULLHAVEN CENTER 13 (1), GULLHAVEN CENTER 14 (1), GULLHAVEN CENTER 15 (1), GULLHAVEN CENTER 16 (1), GULLHAVEN CENTER 17 (1), GULLHAVEN CENTER 18 (1), GULLHAVEN CENTER 19 (1), and 28 more.',
-      'group_by "organization" lists them all. Raise group_limit if it shows only some.',
+      'group_by "organization" lists them all. Follow next_offset with group_offset to see the rest.',
       HOW_TO_CHOOSE,
     );
   });

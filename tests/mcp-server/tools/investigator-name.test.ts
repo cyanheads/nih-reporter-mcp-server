@@ -5,7 +5,7 @@
  */
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { nameNotes, parseInvestigatorName } from '@/mcp-server/tools/investigator-name.js';
 import type { NameCriterion } from '@/services/reporter/types.js';
@@ -779,8 +779,8 @@ describe('any name', () => {
   const gap = fc.constantFrom(' ', '  ', '\t');
   const bare = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase();
 
-  it('fits its own owner exactly, in either order, whatever the case, accents, and spaces', () => {
-    fc.assert(
+  it('fits its own owner exactly, in either order, whatever the case, accents, and spaces', async () => {
+    await fc.assert(
       fc.property(person, gap, ({ first, last }, between) => {
         const owner: [Part, Part, Part] = [bare(first), null, bare(last)];
         for (const typed of [
@@ -794,8 +794,8 @@ describe('any name', () => {
     );
   });
 
-  it('never becomes a criterion with an empty part, which NIH would answer with every award', () => {
-    fc.assert(
+  it('never becomes a criterion with an empty part, which NIH would answer with every award', async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.string({ unit: 'binary' })), (typed) => {
         let criteria: NameCriterion[];
         try {
@@ -815,13 +815,13 @@ describe('any name', () => {
     );
   });
 
-  it('in one case loses nobody whose name contains what was typed', () => {
+  it('in one case loses nobody whose name contains what was typed', async () => {
     const typedIn = fc.constantFrom('upper' as const, 'lower' as const);
     const holder = fc.record({
       before: fc.constantFrom('', 'An', 'Gold'),
       after: fc.constantFrom('', 'son'),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(person, typedIn, holder, holder, ({ first, last }, letters, a, b) => {
         const owner: [Part, Part, Part] = [
           `${a.before}${first}${a.after}`,

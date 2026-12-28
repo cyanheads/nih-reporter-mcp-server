@@ -27,8 +27,8 @@ const rowLimitInput = countInput({
 /** Reasons that share one way out: the statement is of a kind this tool doesn't run. */
 const REFUSALS = {
   non_select_statement: "The SQL isn't a SELECT, or can't be parsed.",
-  sql_read_only: 'The SQL names a file or writes something.',
-  denied_function: 'The SQL calls a function that reads files, settings, or SQL from text.',
+  sql_read_only: 'The SQL writes something or uses a source outside the allowed table names.',
+  denied_function: 'The SQL calls a restricted function or computes a histogram table name.',
   denied_function_in_plan: 'Running the SQL would read a file.',
   plan_operator_not_allowed: 'Running the SQL takes an operation outside read-only queries.',
   multi_statement: 'The SQL holds more than one statement.',
@@ -128,7 +128,7 @@ export function buildDataframeQueryTool(gates: ToolGates) {
         reason: 'sql_execution_error',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'The SELECT fails on the rows it reads, needs too much memory, or returns too much to send.',
+        when: 'The SELECT fails on the rows it reads or needs too much memory.',
         recovery:
           'Fix the expression the message names, or filter out the rows that break it, then call nihreporter_dataframe_query again.',
         thrownBy: 'service',

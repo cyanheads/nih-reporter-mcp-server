@@ -4,6 +4,7 @@
  * @module tests/mcp-server/tools/definitions/get-pi-portfolio-resolution.test
  */
 
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it } from 'vitest';
 import { grantYear, organization, person } from '../../../fixtures/lookup-rows.js';
 import type { SourcePerson, SourceProject } from '../../../fixtures/source-rows.js';
@@ -90,7 +91,8 @@ describe('a name resolves', () => {
       const answer = await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_limit });
       expect(answer).toMatchObject({ status: 'resolved', candidate_count: 3, truncated: true });
       expect(answer.candidates).toHaveLength(candidate_limit);
-      expect(answer.guidance).toContain(`${said} Raise candidate_limit to see the rest.`);
+      expect(answer.guidance).toContain(said);
+      expect(answer.guidance).toContain(`candidate_offset ${candidate_limit}`);
       expect(answer.guidance).not.toContain('also lists');
     }
   });
@@ -108,7 +110,31 @@ describe('a name resolves', () => {
     expect(answer).toMatchObject({ status: 'resolved', candidate_count: 120, truncated: true });
     expect(answer.guidance).toContain('119 others match in part, and candidates lists 99 of them.');
     expect(answer.guidance).not.toContain('Raise candidate_limit');
-    expect(answer.guidance).toContain('No call lists more than 100');
+    expect(answer.next_candidate_offset).toBe(100);
+    expect(answer.guidance).toContain('candidate_offset 100');
+    const last = await getPortfolio({
+      pi_name: 'Tolliver, Wren',
+      candidate_offset: 100,
+      candidate_limit: 100,
+    });
+    expect(last).toMatchObject({
+      status: 'resolved',
+      investigator: { profile_id: 501 },
+      next_candidate_offset: null,
+      totals: { award_years: 1 },
+      truncated: false,
+    });
+    expect(last.candidates).toHaveLength(20);
+    expect(last.guidance).toContain('119 others match in part, and candidates lists 20 of them.');
+    const past = await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_offset: 121 });
+    expect(past).toMatchObject({
+      status: 'resolved',
+      candidates: [],
+      totals: { award_years: 1 },
+      truncated: false,
+    });
+    expect(past.guidance).toContain('candidates lists 0 of them.');
+    expect(past.guidance).toContain('120 candidates');
   });
 
   it('when nobody has it exactly and one person has it in part, with a warning', async () => {
@@ -335,8 +361,13 @@ describe('a name as papers and CVs write it', () => {
       const answer = await getPortfolio({ pi_name: 'Marrowby QT', candidate_limit: 1 });
       expect(answer.candidates).toMatchObject([{ profile_id: 801 }]);
       expect(answer.guidance).toContain(
-        '2 others have no middle name on file and can be meant too, and candidates lists 0 of them. Raise candidate_limit to see the rest.',
+        '2 others have no middle name on file and can be meant too, and candidates lists 0 of them.',
       );
+      expect(answer.guidance).toContain('candidate_offset 1');
+      const later = await getPortfolio({ pi_name: 'Marrowby QT', candidate_offset: 1 });
+      expect(later.candidates.map(({ profile_id }) => profile_id)).toEqual([811, 813]);
+      expect(later.guidance).toContain('candidates lists 2 of them.');
+      expect(later.investigator?.profile_id).toBe(801);
     });
 
     it('when a middle name is on only some of their awards', async () => {
@@ -726,10 +757,42 @@ describe('a name is ambiguous', () => {
       count: 5,
       truncated: true,
     });
-    expect(answer.guidance).toContain(
-      'Only the first 2 are listed. Raise candidate_limit to see the rest.',
-    );
+    expect(answer.guidance).toContain('candidate_offset 2');
+    expect(answer).toMatchObject({ candidate_offset: 0, next_candidate_offset: 2 });
+    for (const [candidate_offset, ids, next] of [
+      [2, [532, 531], 4],
+      [4, [534], null],
+      [6, [], null],
+    ] as const) {
+      const page = await getPortfolio({
+        pi_name: 'Tolliver, Wren',
+        candidate_limit: 2,
+        candidate_offset,
+      });
+      expect(page).toMatchObject({
+        status: 'ambiguous',
+        candidate_offset,
+        candidate_count: 5,
+        next_candidate_offset: next,
+        truncated: next !== null,
+        ...NOBODY,
+      });
+      expect(page.candidates.map(({ profile_id }) => profile_id)).toEqual(ids);
+      expect(page.text).toContain(`Next candidate offset:** ${next ?? 'none'}`);
+      if (candidate_offset === 2) expect(page.text).toContain('Candidates (3–4 of 5)');
+      if (candidate_offset === 6) expect(page.guidance).toContain('5 candidates');
+    }
   });
+
+  it.each([-1, 0.5])(
+    'rejects candidate_offset %s before looking up the name',
+    async (candidate_offset) => {
+      const error = await failureOf(TOOLS.portfolio, { pi_name: 'Tolliver', candidate_offset });
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.text).toContain('candidate_offset');
+      expect(nih.requests).toHaveLength(0);
+    },
+  );
 
   it('with more of them than any call lists, and says how to get to the others', async () => {
     serve(nih, {
@@ -741,16 +804,22 @@ describe('a name is ambiguous', () => {
     expect(answer.candidates).toHaveLength(100);
     expect(answer).toMatchObject({ candidate_count: 101, truncated: true });
     expect(answer.guidance).not.toContain('Raise candidate_limit');
-    expect(answer.guidance).toContain(
-      'Only the first 100 are listed. No call lists more than 100, so add a first name, org_name, or fiscal_years to reach the others.',
-    );
+    expect(answer.guidance).toContain('candidate_offset 100');
+    expect(
+      (await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_offset: 100 })).candidates,
+    ).toMatchObject([{ profile_id: 700 }]);
   });
 
   it('until the caller picks a profile id', async () => {
     serve(nih, { projects: namesakes });
     const { candidates } = await getPortfolio({ pi_name: 'Tolliver, Wren' });
-    const picked = await getPortfolio({ pi_profile_id: candidates[0]?.profile_id });
+    const picked = await getPortfolio({
+      pi_profile_id: candidates[0]?.profile_id,
+      candidate_offset: 99,
+    });
     expect(picked).toMatchObject({
+      candidate_offset: 0,
+      next_candidate_offset: null,
       status: 'resolved',
       resolved_from_name: false,
       candidates_complete: null,
@@ -832,6 +901,21 @@ describe('a name on more rows than are read', () => {
     expect(nih.requests.map(({ body }) => [body.offset, body.sort_field, body.sort_order])).toEqual(
       [0, 500, 1000, 1500, 2000].map((offset) => [offset, 'appl_id', 'desc']),
     );
+  });
+
+  it('stays ambiguous on the last page of an incomplete read', async () => {
+    serve(nih, {
+      projects: [...crowd(2500), naming(11_003_000, [person('Wren', 'Tolliver', 999)])],
+    });
+    const page = await getPortfolio({ pi_name: 'Tolliver, Wren', candidate_offset: 1 });
+    expect(page).toMatchObject({
+      status: 'ambiguous',
+      candidates_complete: false,
+      candidates: [{ profile_id: 999 }],
+      next_candidate_offset: null,
+      truncated: false,
+    });
+    expect(page.guidance).toContain('people can be missing');
   });
 
   it('resolves at 2,500', async () => {

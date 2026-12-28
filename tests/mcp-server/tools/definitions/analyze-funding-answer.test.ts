@@ -202,6 +202,9 @@ describe('the union of cohorts', () => {
     });
     const unfinished = await analyze({ canvas_id, fiscal_years: [2023] });
     expect(unfinished.cohort.complete).toBe(false);
+    expect(unfinished.guidance).toContain(`canvas_id ${canvas_id}`);
+    expect(unfinished.guidance).not.toContain('group_offset');
+    expect(unfinished.breakdowns).toEqual([]);
     expect(unfinished.staged).toMatchObject({ combined_breakdowns: [], combined_totals: null });
 
     // The finished one has its own totals still, and the union none.
@@ -528,6 +531,63 @@ describe('breakdowns', () => {
     expect(answer.totals?.total_award_amount).toBe(75);
   });
 
+  it('pages completed groups on the same canvas, keeping ascending slices of the latest years', async () => {
+    nih.projects(
+      Array.from({ length: 5 }, (_, i) =>
+        fundedRow(1001 + i, i + 1, {
+          fiscal_year: 2020 + i,
+          opportunity_number: i < 2 ? null : 'PA-20-001',
+        }),
+      ),
+    );
+    const input = { agencies: ['NCI'], group_limit: 2, fact_limit: 0 };
+    const first = await analyze({ ...input, group_by: ['fiscal_year', 'opportunity_number'] });
+    const canvas_id = canvasOf(first);
+    expect(dollarsBy(first)).toEqual([
+      ['2023', 4],
+      ['2024', 5],
+    ]);
+    expect(dollarsBy(first, 1)).toEqual([
+      ['PA-20-001', 12],
+      [null, 3],
+    ]);
+    expect(first.breakdowns).toMatchObject([
+      { offset: 0, next_offset: 2 },
+      { offset: 0, next_offset: null },
+    ]);
+    expect(first.guidance).toContain('group_offset 2');
+    expect(first.text).toContain('group_offset 2 and the returned canvas_id');
+    expect(first.text).toContain(`**Canvas:** \`${canvas_id}\``);
+    for (const [group_offset, keys, next] of [
+      [2, ['2021', '2022'], 4],
+      [4, ['2020'], null],
+      [5, [], null],
+      [7, [], null],
+    ] as const) {
+      const page = await analyze({
+        ...input,
+        canvas_id,
+        group_offset,
+        group_by: ['fiscal_year', 'opportunity_number'],
+      });
+      expect(page.breakdowns[0]?.groups.map(({ key }) => key)).toEqual(keys);
+      expect(page.breakdowns).toMatchObject([
+        { offset: group_offset, group_count: 5, next_offset: next, shown: keys.length },
+        { offset: group_offset, group_count: 2, next_offset: null, shown: 0, groups: [] },
+      ]);
+      expect(page.text).toContain(`Offset: ${group_offset}. Next offset: ${next ?? 'none'}.`);
+      expect(page.truncated).toBe(next !== null);
+      if (next === null) expect(page.guidance).toBeNull();
+      expect(page.totals).toMatchObject({
+        total_award_amount: 15,
+        award_amount_spread: { min: 1, max: 5, p25: 2, p75: 4 },
+      });
+      expect(page.staged).toMatchObject({ canvas_id, rows: 5 });
+    }
+    expect(liveCanvases()).toBe(1);
+    expect(nih.requests).toHaveLength(1);
+  });
+
   it('are whole at exactly the limit', async () => {
     nih.projects([fundedRow(1001, 5, { fiscal_year: 2021 }), fundedRow(1002, 50)]);
     const answer = await analyze({ agencies: ['NCI'], group_limit: 2 });
@@ -547,6 +607,26 @@ describe('breakdowns', () => {
     expect(second.breakdowns[0]).toMatchObject({ group_count: 1, shown: 1 });
     expect(second.staged?.combined_breakdowns[0]).toMatchObject({ group_count: 2, shown: 1 });
     expect(second.truncated).toBe(true);
+    expect(second.guidance).toContain('group_offset 1');
+    expect(second.staged?.combined_breakdowns[0]?.next_offset).toBe(1);
+    const last = await analyze({
+      canvas_id,
+      fiscal_years: [2023],
+      group_limit: 1,
+      group_offset: 1,
+    });
+    expect(last.breakdowns[0]).toMatchObject({ group_count: 1, shown: 0, next_offset: null });
+    expect(last.staged?.combined_breakdowns[0]).toMatchObject({
+      offset: 1,
+      group_count: 2,
+      shown: 1,
+      groups: [{ key: '2023', total_award_amount: 2 }],
+      next_offset: null,
+    });
+    expect(last.truncated).toBe(false);
+    expect(last.guidance).toBeNull();
+    expect(last.text).toContain('1 of 2 groups shown.');
+    expect(nih.requests).toHaveLength(2);
   });
 });
 
@@ -666,7 +746,15 @@ describe('a cohort with nothing to add up', () => {
       total_award_amount: null,
     });
     expect(answer.breakdowns).toEqual([
-      { counts_overlap: false, dimension: 'fiscal_year', group_count: 0, groups: [], shown: 0 },
+      {
+        counts_overlap: false,
+        dimension: 'fiscal_year',
+        group_count: 0,
+        groups: [],
+        shown: 0,
+        offset: 0,
+        next_offset: null,
+      },
     ]);
   });
 

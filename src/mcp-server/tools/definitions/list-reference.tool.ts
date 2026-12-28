@@ -5,6 +5,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '@/config/server-config.js';
 import * as activityCodes from '@/data/activity-codes.js';
 import * as agencies from '@/data/agencies.js';
@@ -174,7 +175,7 @@ const CODE_LISTS: Record<CodeTopic, CodeList> = {
 };
 
 const TEXT_SOURCE = 'RePORTER API documentation, checked against the live API';
-const TEXT_AS_OF = '2026-12-25';
+const TEXT_AS_OF = '2026-12-27';
 
 /** Names the dataframe tools only where they exist. */
 function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic, string> {
@@ -184,6 +185,7 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 - **Where:** titles, abstracts, and the terms NIH indexes each award under. \`text_fields\` narrows that to \`title\`, \`abstract\`, or \`terms\`. Each is judged by itself: the words have to meet in one of them, and NOT rules a word out of that one only, so an award can still match on its title when its abstract holds the word.
 - **\`text_operator: "and"\`**, the default: every word has to be there.
 - **\`text_operator: "or"\`**: any one of the words is enough.
+- **Joining words:** outside quotes, both modes ignore lowercase and mixed-case joining words. A notice flags ignored \`not\` in either mode and \`or\` under \`and\`. Use \`advanced\` to apply them.
 - **\`text_operator: "advanced"\`**: AND, OR, NOT, and parentheses in \`text\` are operators, as in \`("base editing" OR "prime editing") AND NOT retina\`. AND goes before OR, and words side by side have AND between them. NOT follows a word, a phrase, or AND.
 - **Phrases:** double quotes keep words together, as in \`"electronic health record"\`. A word with punctuation inside it, such as \`COVID-19\` or \`HIV/AIDS\`, is a phrase without them.
 - **No wildcards or minus signs:** \`*\` and \`?\` are not wildcards, and a leading \`-\` or \`!\` does not exclude a word (use \`NOT\` with \`text_operator: "advanced"\`, as in \`cancer AND NOT breast\`). Singular and plural are different words: to cover both, join them with \`OR\`, as in \`(immunotherapy OR immunotherapies)\`.
@@ -194,13 +196,14 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
 
     identifiers: `How RePORTER names things:
 
+- **Pasted numbers:** hyphens, nonbreaking hyphens, en dashes, em dashes and minus signs work inside grant and opportunity numbers. Use separate entries for multiple grants.
 - **Core project number**, \`R01CA240638\`: activity code, institute code, and a six-digit serial number. It names one grant across all its years. The same serial number under another activity code (K99 then R00, or R01 then R37) is often the same grant.
 - **Award number**, \`5R01CA240638-03\`: award type, core project number, support year, and sometimes a suffix such as \`S1\` for a supplement or \`A1\` for a resubmission. It names one award-year.
 - **Grants in papers:** they are read as papers write them, such as \`NIH grant R01 CA-240638\`, \`P30 CA16042\` with a zero left out, \`RO1CA240638\` with a letter O, and \`CA240638\` without the activity code. Several grants can share a number of the last kind. nihreporter_get_project then lists them, and the \`project_nums\` filter names them in an error. The answer says which digits were filled in or letters corrected: a number that lost a digit can be another real grant.
 - **\`appl_id\`**, \`10380906\`: RePORTER's own number for one award-year. Each subproject has one too.
 - **\`subproject_id\`**: one part of a multi-project center. It shares the center's award number and fiscal year.
 - **Base contract number**, \`HHSN272201400008C\`, \`75N93019C00051\`, or \`N01HC95160\`: names a contract across all its modifications and fiscal years in nihreporter_get_project and in the \`project_nums\` filter. An \`HHSN\` prefix is dropped so one lookup finds both prefixed and unprefixed rows (\`HHSP\` is kept); a 5-digit \`N\` number (\`N01HC95160\`) also checks its 6-digit zero-filled form (\`N01HC095160\`) for pre-FY2007 award-years and linked articles.
-- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: a full modification, task order, or non-family number such as \`233-03-0034-10\`, matched whole in nihreporter_get_project and not accepted in \`project_nums\`. An older one numbered like a grant, \`N01HC095159\`, is read as a grant everywhere.
+- **Contract number**, \`75N93020D00005-P00005-759302000001-3\`: a full modification, task order, or non-family number such as \`233-03-0034-10\`, matched whole in nihreporter_get_project and not accepted in \`project_nums\`. An older one numbered like a grant, \`N01HC095159\`, is read as a grant everywhere. A modification line can cover only part of a task order.
 - **\`profile_id\`**: one investigator account. A person who has held several accounts can have several.
 - **Study section code**, \`CIDH\`: the bracketed code that ends a study section's name. Special emphasis panels share one code per institute, such as \`ZRG1\`.
 - **Opportunity number**, \`PA-20-185\` or \`RFA-CA-21-001\`: the funding announcement an application answered.
@@ -209,7 +212,7 @@ function buildTexts({ canvasEnabled, clampLimits }: ToolGates): Record<TextTopic
     amounts: `How to read award amounts:
 
 - **One fiscal year:** an amount is the total awarded for one fiscal year, in nominal US dollars. The direct and indirect costs on a record don't add up to it on every award. FY2024 runs from October 1, 2023 to September 30, 2024.
-- **Multi-year awards:** some awards are paid for several years at once, and the whole sum is booked in one fiscal year. Where \`is_multiyear\` is true, the amount covers all of \`budget_start\` to \`budget_end\`. Null there means RePORTER doesn't say, as before FY2010. Totals give these awards' part in \`multiyear_award_amount\`: set it apart before comparing years.
+- **Multi-year awards:** some awards are paid for several years at once, and the whole sum is booked in one fiscal year. Where \`is_multiyear\` is true, the amount covers all of \`budget_start\` to \`budget_end\`. Null there means RePORTER doesn't say, as before FY2010. Totals give these awards' part in \`multiyear_award_amount\`: set it apart before comparing years. Set \`multiyear_only\` to true in search or analysis to select flagged awards. The budget dates alone cannot establish the flag.
 - **Null is not zero:** it means NIH published no amount. HRSA, SAMHSA, and VA awards never carry one, and part of the awards of the early years don't either.
 - **Subprojects:** their money is already inside the parent award's amount, so adding both counts it twice. nihreporter_analyze_funding counts each dollar once.
 - **Supplements:** separate awards, and they do add to a project's total.
@@ -292,7 +295,7 @@ export function buildListReferenceTool(gates: ToolGates) {
           `What to look up. ics (institutes and centers) and agencies (whole agencies) list values for the agencies filter, states for org_states, and countries for org_countries. activity_codes, award_types, funding_mechanisms, spending_categories, organization_types, and departments list values for the filter of the same name. ${TEXT_TOPICS.join(', ')} explain how to use the other tools.`,
         ),
       filter: optionalText(
-        'Words to find in a code topic, ignoring case and punctuation. Every one must appear in the code or name.',
+        'Words to find in a code, name or alias, ignoring case, accents and punctuation. All must match. If a dashed name finds nothing, try its words separately. Include a letter or digit. Text topics ignore this filter.',
       ),
       limit: limitInput.schema(gates),
       offset: z
@@ -344,6 +347,16 @@ export function buildListReferenceTool(gates: ToolGates) {
       notice: { render: renderNotice },
     },
 
+    errors: [
+      {
+        reason: 'invalid_filter',
+        code: JsonRpcErrorCode.ValidationError,
+        severity: 'notice',
+        when: 'A nonblank filter on a code topic has no searchable letter or digit.',
+        recovery: 'Include a letter or digit in filter, or omit filter to list the whole topic.',
+      },
+    ],
+
     handler({ filter, limit: requested, offset, topic }, ctx) {
       const { clamped, value: limit } = limitInput.apply(requested, ctx, NAME);
       ctx.enrich({ clamped });
@@ -361,8 +374,21 @@ export function buildListReferenceTool(gates: ToolGates) {
       }
 
       const { asOf, entries, source } = CODE_LISTS[topic];
-      const words = filter === undefined ? null : fold(filter).split(/\s+/).filter(Boolean);
-      const matching = words ? entries.filter((entry) => matches(entry, words)) : entries;
+      let matching = entries;
+      if (filter !== undefined) {
+        const words = fold(filter).split(/\s+/).filter(Boolean);
+        if (!words.length) throw ctx.fail('invalid_filter', 'The filter has no searchable words.');
+        matching = entries.filter((entry) => matches(entry, words));
+        if (!matching.length) {
+          // Keep compact codes intact. Splitting R-X would match unrelated names containing both letters.
+          const plain = stripAccents(filter);
+          const spaced = plain.replace(/(?<=\p{L}{2})\p{Dash_Punctuation}(?=\p{L}{2})/gu, ' ');
+          if (spaced !== plain) {
+            const parts = fold(spaced).split(/\s+/).filter(Boolean);
+            matching = entries.filter((entry) => matches(entry, parts));
+          }
+        }
+      }
       const total = matching.length;
       if (total === 0) {
         ctx.enrich.notice(

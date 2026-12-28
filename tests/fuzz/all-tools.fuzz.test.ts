@@ -142,12 +142,15 @@ const some = <Item extends z.ZodType>(item: Item) => z.array(item).max(3).option
 const count = z.number().int().min(0).max(1200).optional();
 
 const FILTERS = {
-  text: oneOf('base editing', '"tidal rhythm" AND NOT retina').optional(),
+  text: oneOf('base editing', '"tidal rhythm" AND NOT retina', 'cancer not breast').optional(),
+  multiyear_only: z.boolean().optional(),
   fiscal_years: some(z.number().int().min(1985).max(2030)),
   agencies: some(z.enum(['NCI', 'NIH', 'CA', 'National Cancer Institute', 'ZZZ'])),
   activity_codes: some(oneOf('R01', 'p30', 'Z9Z')),
   org_names: some(z.string()),
-  opportunity_numbers: some(z.string()),
+  opportunity_numbers: some(
+    oneOf('PAR—21—035', 'PA-20-185 (Parent R01)', 'RFA-CA-21-001 and PAR 21-035'),
+  ),
   award_amount_min: z.number().int().min(0).max(5).optional(),
   award_amount_max: z.number().int().min(5).max(1_000_000).optional(),
 };
@@ -223,6 +226,7 @@ const STEERED: {
       pi_name: oneOf('Tolliver, Wren', 'Tolliver', 'tolliver wren', 'a', 'script'),
       org_name: z.string().optional(),
       candidate_limit: count,
+      candidate_offset: count,
       project_limit: count,
     }),
   },
@@ -242,6 +246,7 @@ const STEERED: {
         z.enum(['fiscal_year', 'funding_ic', 'organization', 'study_section', 'activity_code']),
       ),
       group_limit: count,
+      group_offset: count,
       fact_limit: count,
       canvas_id: z.enum([canvasId, '']).optional(),
     }),
@@ -252,7 +257,7 @@ const STEERED: {
     reaches: 'its own tables',
     shape: () => ({
       topic: z.enum(['ics', 'activity_codes', 'spending_categories', 'states', 'text_search']),
-      filter: oneOf('cancer', 'national institute', 'wa').optional(),
+      filter: oneOf('cancer', 'national institute', 'wa', 'New-York', '???').optional(),
       limit: count,
       offset: z.number().int().min(0).max(400).optional(),
     }),

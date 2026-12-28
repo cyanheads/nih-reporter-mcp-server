@@ -314,6 +314,29 @@ describe('sharedOpportunitiesNotice', () => {
 });
 
 describe('textSyntaxNotice', () => {
+  it.each([
+    ['cancer not breast', 'and', 'not', 'NOT'],
+    ['cancer Not breast', 'or', 'Not', 'NOT'],
+    ['cancer,or;tumor', 'and', 'or', 'OR'],
+    ['cancer (oR tumor)', 'and', 'oR', 'OR'],
+  ] as const)('names the ignored operator in %j under %s', (text, text_operator, typed, op) => {
+    const notices = textSyntaxNotice({ text, text_operator });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain(`"${typed}"`);
+    expect(notices[0]).toContain(`${op} with text_operator "advanced"`);
+  });
+
+  it.each([
+    ['a and b', 'or'],
+    ['a or b', 'or'],
+    ['a not b', 'advanced'],
+    ['"a not b" or "c or d"', 'or'],
+    ['a not-b', 'and'],
+    ['marsh —birds', 'and'],
+  ] as const)('leaves %j alone under %s', (text, text_operator) => {
+    expect(textSyntaxNotice({ text, text_operator })).toEqual([]);
+  });
+
   it('warns on exclusion signs, wildcards, and combines both cleanly', () => {
     const excl = textSyntaxNotice({ text: 'cancer -breast' });
     expect(excl).toHaveLength(1);

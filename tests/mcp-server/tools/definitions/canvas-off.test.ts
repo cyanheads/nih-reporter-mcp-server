@@ -5,10 +5,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { createWorkerHandler } from '@cyanheads/mcp-ts-core/worker';
 import { describe, expect, it } from 'vitest';
 import type { ToolGates } from '@/config/server-config.js';
 import { buildFundingTools, CLAMP_MODES } from '../../../helpers/funding-tools.js';
+import { serveTools } from '../../../helpers/served-tools.js';
 
 /** The canvas by any name a caller would look for: the input, the tools over it, and the SQL side. */
 const CANVAS_TALK = /canvas_id|nihreporter_dataframe|DuckDB|\bSQL\b/;
@@ -19,61 +19,10 @@ const DATAFRAME_TOOLS = [
   'nihreporter_dataframe_drop',
 ];
 
-/** Sends one MCP request to a server that has these four tools and returns the response message. */
-async function ask(
-  gates: Partial<ToolGates>,
-  method: 'tools/call' | 'tools/list',
-  params: Record<string, unknown> = {},
-) {
-  const { fetch } = createWorkerHandler({
-    name: 'nih-reporter-mcp-server',
-    title: 'nih-reporter-mcp-server',
-    tools: Object.values(buildFundingTools(gates)),
-  });
-  const waiting: Promise<unknown>[] = [];
-  const response = await fetch(
-    new Request('http://localhost/mcp', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json, text/event-stream',
-        'Content-Type': 'application/json',
-        'MCP-Protocol-Version': '2026-07-28',
-        'Mcp-Method': method,
-        ...(typeof params.name === 'string' && { 'Mcp-Name': params.name }),
-      },
-      body: JSON.stringify({
-        id: 1,
-        jsonrpc: '2.0',
-        method,
-        params: {
-          ...params,
-          _meta: {
-            'io.modelcontextprotocol/clientCapabilities': {},
-            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-          },
-        },
-      }),
-    }) as never,
-    { LOG_LEVEL: 'emerg' } as never,
-    {
-      passThroughOnException() {},
-      waitUntil: (work: Promise<unknown>) => waiting.push(work),
-    } as never,
-  );
-  const body = await response.text();
-  await Promise.all(waiting);
-  const message = body.match(/^data: (.*)$/m)?.[1] ?? body;
-  return JSON.parse(message) as {
-    error?: { code: number; message: string };
-    result?: {
-      structuredContent?: { error?: { data?: { reason?: string } } };
-      tools?: { name: string }[];
-    };
-  };
-}
+const server = (gates: Partial<ToolGates>) => serveTools(Object.values(buildFundingTools(gates)));
 
 const toolNames = async (gates: Partial<ToolGates>) =>
-  (await ask(gates, 'tools/list')).result?.tools?.map(({ name }) => name);
+  (await server(gates).list()).map(({ name }) => name);
 
 describe.each(CLAMP_MODES)('the analysis while $mode', ({ clampLimits }) => {
   const { analyze } = buildFundingTools({ canvasEnabled: false, clampLimits });
@@ -125,18 +74,18 @@ describe('what a client can call', () => {
   });
 
   it.each(DATAFRAME_TOOLS)('is not %s without a canvas', async (name) => {
-    const call = { name, arguments: { canvas_id: 'AAAAAAAAAA', sql: 'SELECT 1 AS one' } };
-    const { error, result } = await ask({ canvasEnabled: false }, 'tools/call', call);
+    const { error, result } = await server({ canvasEnabled: false }).call(name, {
+      canvas_id: 'AAAAAAAAAA',
+      sql: 'SELECT 1 AS one',
+    });
     expect(result?.structuredContent).toBeUndefined();
     expect(error?.message).toContain(name);
   });
 
   it('is told apart from a canvas that is not there', async () => {
-    const call = {
-      name: 'nihreporter_dataframe_describe',
-      arguments: { canvas_id: 'AAAAAAAAAA' },
-    };
-    const { result } = await ask({}, 'tools/call', call);
+    const { result } = await server({}).call('nihreporter_dataframe_describe', {
+      canvas_id: 'AAAAAAAAAA',
+    });
     expect(result?.structuredContent?.error?.data?.reason).toBe('canvas_not_found');
   });
 });

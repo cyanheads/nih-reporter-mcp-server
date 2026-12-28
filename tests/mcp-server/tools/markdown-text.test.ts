@@ -4,7 +4,7 @@
  * @module tests/mcp-server/tools/markdown-text.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { blockQuote, cell, inline, table, usd, yesNo } from '@/mcp-server/tools/markdown-text.js';
 import { cellsOf, HOSTILE_LINES, LINE_BREAKS, readBack } from '../../helpers/markdown.js';
@@ -45,11 +45,11 @@ describe.each([
 });
 
 describe('cell', () => {
-  it('fills exactly one cell of a row, whatever is in the value', () => {
+  it('fills exactly one cell of a row, whatever is in the value', async () => {
     const hostile = fc
       .array(fc.constantFrom('|', '\\', '`', '*', ' ', '\n', '\u2028', 'a'), { maxLength: 12 })
       .map((parts) => parts.join(''));
-    fc.assert(
+    await fc.assert(
       fc.property(hostile, hostile, (first, second) => {
         const row = `| ${cell(first)} | ${cell(second)} |`;
         expect(cellsOf(row)).toEqual([cell(first), cell(second)]);

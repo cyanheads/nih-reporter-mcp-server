@@ -359,7 +359,7 @@ export function buildSearchProjectsTool(gates: ToolGates) {
         reason: 'invalid_filter',
         code: JsonRpcErrorCode.ValidationError,
         severity: 'notice',
-        when: 'An entry in org_names or opportunity_numbers holds no letter or digit.',
+        when: 'An entry in org_names or opportunity_numbers holds no letter or digit, or an opportunity entry is ambiguous or contains unsupported characters.',
         recovery:
           'Send a name or opportunity number with letters or digits, such as "Mayo" or "PAR-21-035", and call nihreporter_search_projects again.',
         thrownBy: 'service',

@@ -324,8 +324,21 @@ describe('the projects', () => {
     const cut = await readAll({ project_limit: 1 });
     expect(cut.projects.map(({ project_key }) => project_key)).toEqual(['U01HL910002']);
     expect(cut.truncated).toBe(true);
-    const { projects: _all, text: _wholeText, truncated: _whole, ...figures } = whole;
-    const { projects: _one, text: _cutText, truncated: _cut, ...figuresOfCut } = cut;
+    expect(cut.guidance).toBe(`${whole.guidance} Raise project_limit to list more projects.`);
+    const {
+      projects: _all,
+      text: _wholeText,
+      truncated: _whole,
+      guidance: _before,
+      ...figures
+    } = whole;
+    const {
+      projects: _one,
+      text: _cutText,
+      truncated: _cut,
+      guidance: _after,
+      ...figuresOfCut
+    } = cut;
     expect(figuresOfCut).toEqual(figures);
     expect(figuresOfCut.project_count).toBe(4);
   });
@@ -581,6 +594,10 @@ describe('more than 2,500 award-years', () => {
     expect(answer.totals).toMatchObject({ award_years: 2500, total_award_amount: 25_000 });
     expect(answer.project_count).toBe(900);
     expect(answer.projects).toHaveLength(3);
+    const capped = await getPortfolio({ pi_profile_id: 601, project_limit: 500 });
+    expect(capped.projects).toHaveLength(500);
+    expect(capped.guidance).toContain('nihreporter_search_projects with pi_profile_ids [601]');
+    expect(capped.guidance).not.toContain('Raise project_limit');
   });
 });
 

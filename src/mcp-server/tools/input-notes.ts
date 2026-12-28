@@ -9,7 +9,12 @@ import { allOf, anyOf, inline, integer } from './markdown-text.js';
 import type { NamedOpportunity, SharedOpportunity } from './opportunity-numbers.js';
 import type { NamedOrganization, SharedName } from './organization-names.js';
 import type { OffFamilyProjectNums } from './project-filters.js';
-import { possessivesIn, type TextOperator, textSyntaxHints } from './search-text.js';
+import {
+  ignoredOperators,
+  possessivesIn,
+  type TextOperator,
+  textSyntaxHints,
+} from './search-text.js';
 
 export const appliedFiltersSchema = z
   .array(
@@ -277,14 +282,21 @@ export function possessiveNotice({
   ];
 }
 
-/**
- * Warns when `text` contains a leading `-`/`!` or a `*`/`?` wildcard, which RePORTER ignores or reads literally.
- * Combines cleanly when both appear in one `text`.
- */
-export function textSyntaxNotice({ text }: { text?: string | undefined }): string[] {
+/** Warns about ignored joining words, exclusion signs and wildcards without changing the query. */
+export function textSyntaxNotice({
+  text,
+  text_operator = 'and',
+}: {
+  text?: string | undefined;
+  text_operator?: TextOperator;
+}): string[] {
   if (!text) return [];
   const { hasExclusionSign, hasWildcard } = textSyntaxHints(text);
   return [
+    ...ignoredOperators(text, text_operator).map(
+      (word) =>
+        `"${word}" was not applied as an operator. To use it, write ${word.toUpperCase()} with text_operator "advanced".`,
+    ),
     ...(hasExclusionSign
       ? [
           'RePORTER ignores a leading - or ! in text, so words after them are searched rather than excluded. To exclude a word or phrase, use NOT with text_operator "advanced" (such as cancer AND NOT breast).',

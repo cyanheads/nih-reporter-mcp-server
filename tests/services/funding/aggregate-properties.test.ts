@@ -4,7 +4,7 @@
  * @module tests/services/funding/aggregate-properties.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { aggregateAwards, DIMENSIONS } from '@/services/funding/aggregate-awards.js';
 import type { AwardRow } from '@/services/funding/award-row.js';
@@ -69,16 +69,16 @@ const amountIn = (figures: readonly { total_award_amount: number | null }[]) =>
   figures.reduce((sum, figure) => sum + (figure.total_award_amount ?? 0), 0);
 
 describe('aggregateAwards, for any rows', () => {
-  it('gives the same answer in any order', () => {
-    fc.assert(
+  it('gives the same answer in any order', async () => {
+    await fc.assert(
       fc.property(inAnyOrder, ({ rows, shuffled }) => {
         expect(aggregateAwards(shuffled, DIMENSIONS)).toEqual(aggregateAwards(rows, DIMENSIONS));
       }),
     );
   });
 
-  it('gives the same answer when every row is read twice', () => {
-    fc.assert(
+  it('gives the same answer when every row is read twice', async () => {
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         expect(aggregateAwards([...rows, ...rows], DIMENSIONS)).toEqual(
           aggregateAwards(rows, DIMENSIONS),
@@ -87,8 +87,8 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it("adds nothing for subprojects of a parent it already has, whatever they're worth", () => {
-    fc.assert(
+  it("adds nothing for subprojects of a parent it already has, whatever they're worth", async () => {
+    await fc.assert(
       fc.property(anyRows, dollars, (rows, award_amount) => {
         const covered = rows
           .filter((row) => row.subproject_id === null && row.project_num !== null)
@@ -105,8 +105,8 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it('splits the whole total between the groups of every dimension', () => {
-    fc.assert(
+  it('splits the whole total between the groups of every dimension', async () => {
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         const { breakdowns, totals } = aggregateAwards(rows, DIMENSIONS);
         for (const { dimension, groups } of breakdowns) {
@@ -116,7 +116,7 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it('splits what multi-year awards are worth between the groups of every dimension', () => {
+  it('splits what multi-year awards are worth between the groups of every dimension', async () => {
     const worth = (figures: readonly { multiyear_award_amount: number | null }[]) =>
       figures.reduce((sum, figure) => sum + (figure.multiyear_award_amount ?? 0), 0);
     const known = award({
@@ -125,7 +125,7 @@ describe('aggregateAwards, for any rows', () => {
       multiyear_award_flag: 'Y',
       project_num: '5R01CA900001-03',
     });
-    fc.assert(
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         const { breakdowns, totals } = aggregateAwards([...rows, known], DIMENSIONS);
         expect(worth([totals])).toBe(worth([aggregateAwards(rows, []).totals]) + 5);
@@ -136,8 +136,8 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it('counts each award-year as multi-year, not multi-year, or unknown, and is silent only when all are unknown', () => {
-    fc.assert(
+  it('counts each award-year as multi-year, not multi-year, or unknown, and is silent only when all are unknown', async () => {
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         const { totals } = aggregateAwards(rows, []);
         const unmarked = aggregateAwards(
@@ -153,8 +153,8 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it('puts every award-year in one group of each dimension, funders aside', () => {
-    fc.assert(
+  it('puts every award-year in one group of each dimension, funders aside', async () => {
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         const { breakdowns, totals } = aggregateAwards(rows, DIMENSIONS);
         for (const { counts_overlap, dimension, groups } of breakdowns) {
@@ -167,8 +167,8 @@ describe('aggregateAwards, for any rows', () => {
     );
   });
 
-  it('orders award_amount_spread around the median in totals and every group', () => {
-    fc.assert(
+  it('orders award_amount_spread around the median in totals and every group', async () => {
+    await fc.assert(
       fc.property(anyRows, (rows) => {
         const { breakdowns, totals } = aggregateAwards(rows, DIMENSIONS);
         const figures = [totals, ...breakdowns.flatMap(({ groups }) => groups)];

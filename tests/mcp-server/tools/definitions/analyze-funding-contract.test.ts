@@ -215,6 +215,13 @@ describe.each(MODES)('$mode', ({ canvasEnabled, clampLimits }) => {
     expect(text).toContain(recovery);
   });
 
+  it.each([-1, 0.5])('refuses group_offset %s before reading the cohort', async (group_offset) => {
+    const error = await failureOf(tools.analyze, { ...FY2024, group_offset });
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.text).toContain('group_offset');
+    expect(nih.requests).toHaveLength(0);
+  });
+
   it('serves or refuses a count above its cap', async () => {
     const input = { ...FY2024, group_limit: 501 };
     if (clampLimits) {

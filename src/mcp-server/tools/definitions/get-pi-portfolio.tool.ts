@@ -33,7 +33,7 @@ import {
 import { clampedSchema, countOfAwardYears, renderClamped } from '../input-notes.js';
 import { MAX_PROFILE_ID, nameNotes } from '../investigator-name.js';
 import { allOf, cell, inline, integer, NOT_REPORTED, table, usd, yesNo } from '../markdown-text.js';
-import { optionalList, optionalText } from '../optional-input.js';
+import { identifierHyphens, optionalList, optionalText } from '../optional-input.js';
 import { projectRowSchema } from '../project-record.js';
 import { UPSTREAM_ERRORS } from '../upstream-errors.js';
 
@@ -42,20 +42,19 @@ const NAME = 'nihreporter_get_pi_portfolio';
 /** Enough to recognize a person by. Their portfolio lists the rest. */
 const MAX_CANDIDATE_ORGANIZATIONS = 3;
 
-/** The most candidates one answer lists. */
-const MAX_CANDIDATES = 100;
+const MAX_PROJECTS = 500;
 
 const candidateLimit = countInput({
   name: 'candidate_limit',
   default: 10,
-  cap: MAX_CANDIDATES,
+  cap: 100,
   description: 'People to list for a name, the likeliest first.',
 });
 
 const projectLimit = countInput({
   name: 'project_limit',
   default: 25,
-  cap: 500,
+  cap: MAX_PROJECTS,
   description: 'Projects to list, the latest first. The totals always cover every project.',
 });
 
@@ -228,7 +227,10 @@ const NO_PORTFOLIO = {
 };
 
 /** What the portfolio leaves out, and where to see it. */
-function coverageGuidance({ figures, investigator, rowsMatched }: Portfolio): string[] {
+function coverageGuidance(
+  { figures, investigator, rowsMatched }: Portfolio,
+  limit: number,
+): string[] {
   const howToList = `nihreporter_search_projects with pi_profile_ids [${investigator.profile_id}] and include_subprojects true`;
   if (figures === null) {
     return [
@@ -246,6 +248,13 @@ function coverageGuidance({ figures, investigator, rowsMatched }: Portfolio): st
       `Subprojects that name this person (${countOfAwardYears(figures.subproject_award_years)}) are in no figure here. To list them, call ${howToList}.`,
     );
   }
+  if (figures.projects.length > limit) {
+    guidance.push(
+      limit < MAX_PROJECTS
+        ? 'Raise project_limit to list more projects.'
+        : `To page through the award-years for every project, call nihreporter_search_projects with pi_profile_ids [${investigator.profile_id}].`,
+    );
+  }
   return guidance;
 }
 
@@ -255,13 +264,6 @@ function unidentifiedGuidance({ unidentifiedRows }: NameSearch): string[] {
   return [
     `The name is also on ${countOfAwardYears(unidentifiedRows)} without a profile id. Nothing says whose they are, so they are counted nowhere here. To see them, call nihreporter_search_projects with pi_name.`,
   ];
-}
-
-/** How to see the candidates that a list of `shown` leaves out. */
-function howToSeeTheRest(shown: number): string {
-  return shown < MAX_CANDIDATES
-    ? 'Raise candidate_limit to see the rest.'
-    : `No call lists more than ${MAX_CANDIDATES}, so add a first name, org_name, or fiscal_years to reach the others.`;
 }
 
 /** What the one person has on file, and what each of the others lacks there. */
@@ -275,9 +277,16 @@ function decidingFacts({ name, settledBy }: NameSearch): { has: string; lacks: s
     : { has: 'both initials', lacks: 'no middle name on file' };
 }
 
-/** How sure the step from a name to `only` is, and what the portfolio covers beyond the search. `shown` is how many candidates are listed. */
-function resolutionGuidance(search: NameSearch, only: Candidate, shown: number): string[] {
+/** How sure the step from a name to `only` is, and what the portfolio covers beyond the search. */
+function resolutionGuidance(
+  search: NameSearch,
+  only: Candidate,
+  page: ReturnType<typeof searchFields>,
+): string[] {
   const { candidates, name, query } = search;
+  const shown = page.candidates.length;
+  // searchName puts the selected person first, so every later page consists entirely of alternatives.
+  const shownOthers = page.candidate_offset === 0 ? shown - 1 : shown;
   const others = candidates.length - 1;
   const narrowing = [
     ...(query.orgName ? ['org_name'] : []),
@@ -292,7 +301,7 @@ function resolutionGuidance(search: NameSearch, only: Candidate, shown: number):
     guidance.push(
       `No investigator is named exactly "${name.compared}". This is the only one with ${has} on file, so check that it is the person meant. ${
         shown < candidates.length
-          ? `${others} ${others === 1 ? 'other has' : 'others have'} ${lacks} and can be meant too, and candidates lists ${shown - 1} of them. ${howToSeeTheRest(shown)}`
+          ? `${others} ${others === 1 ? 'other has' : 'others have'} ${lacks} and can be meant too, and candidates lists ${shownOthers} of them.`
           : `candidates also lists ${others} with ${lacks}, who can be meant too.`
       }`,
     );
@@ -304,7 +313,7 @@ function resolutionGuidance(search: NameSearch, only: Candidate, shown: number):
     guidance.push(
       `This is the only investigator named exactly "${name.compared}". ${
         shown < candidates.length
-          ? `${others} ${others === 1 ? 'other matches' : 'others match'} in part, and candidates lists ${shown - 1} of them. ${howToSeeTheRest(shown)}`
+          ? `${others} ${others === 1 ? 'other matches' : 'others match'} in part, and candidates lists ${shownOthers} of them.`
           : `candidates also lists ${others} whose name matches in part.`
       }`,
     );
@@ -317,8 +326,8 @@ function resolutionGuidance(search: NameSearch, only: Candidate, shown: number):
   return [...guidance, ...unidentifiedGuidance(search)];
 }
 
-/** How to get from candidates to a person. `shown` is how many of them are listed. */
-function ambiguityGuidance(search: NameSearch, shown: number): string[] {
+/** How to get from candidates to a person. */
+function ambiguityGuidance(search: NameSearch): string[] {
   const { candidates, complete, rowsMatched, rowsRead } = search;
   const exact = candidates.filter(({ name_match }) => name_match === 'exact').length;
   const inSlices =
@@ -329,9 +338,6 @@ function ambiguityGuidance(search: NameSearch, shown: number): string[] {
     complete
       ? `${candidates.length} investigators match this name, ${exact === 0 ? 'none' : exact} of them exactly. Pick one by organizations and years and call again with their profile_id as pi_profile_id.`
       : `This name matches ${countOfAwardYears(rowsMatched)} and only the newest ${integer.format(rowsRead)} were read, so people can be missing from candidates and their years and counts can be short. Add a first name, org_name, or fiscal_years, or call again with the profile_id of the right candidate as pi_profile_id. To list every match instead, walk nihreporter_search_projects with pi_name, include_subprojects true, and sort "appl_id"${inSlices}; its rows carry profile ids.`,
-    ...(shown < candidates.length
-      ? [`Only the first ${shown} are listed. ${howToSeeTheRest(shown)}`]
-      : []),
     "Two entries can be one person, because NIH may have given someone more than one profile id. Each id's portfolio then covers only part of their awards.",
     ...unidentifiedGuidance(search),
   ];
@@ -348,20 +354,25 @@ function missGuidance(search: NameSearch): string[] {
   ];
 }
 
-/** The fields that describe the name search. They are null when a profile id made one unnecessary. */
-function searchFields(search: NameSearch | null, limit: number) {
+/** Page the ranked candidates without changing which person the search resolved. */
+function searchFields(search: NameSearch | null, limit: number, offset: number) {
+  const candidates = search?.candidates ?? [];
+  const start = search ? offset : 0;
+  const end = start + limit;
   return {
     resolved_from_name: search?.only !== undefined,
     candidates_complete: search?.complete ?? null,
     rows_matched: search?.rowsMatched ?? null,
     rows_read: search?.rowsRead ?? null,
-    candidates: (search?.candidates ?? []).slice(0, limit).map((candidate) => ({
+    candidates: candidates.slice(start, end).map((candidate) => ({
       ...candidate,
       organizations: candidate.organizations
         .slice(0, MAX_CANDIDATE_ORGANIZATIONS)
         .map(({ name }) => name),
     })),
-    candidate_count: search?.candidates.length ?? 0,
+    candidate_count: candidates.length,
+    candidate_offset: start,
+    next_candidate_offset: end < candidates.length ? end : null,
   };
 }
 
@@ -391,7 +402,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       ),
       org_name: optionalText(
         "Narrows a name search to awards of this organization, which is where the contact investigator works. Use RePORTER's name for it, or leading parts of its words. A full name can match other institutions too: Washington University also finds the University of Washington. Needs at least one letter or digit, and is not allowed with pi_profile_id.",
-      ),
+      ).overwrite((value) => (value === undefined ? undefined : identifierHyphens(value))),
       fiscal_years: optionalList(z.number().int().min(1985), {
         max: 50,
         description:
@@ -399,6 +410,14 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         itemDescription: 'Fiscal year, such as 2024.',
       }),
       candidate_limit: candidateLimit.schema(gates),
+      candidate_offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(0)
+        .describe(
+          'Candidates to skip in the same name search. Use next_candidate_offset for the next page. Ignored with pi_profile_id.',
+        ),
       project_limit: projectLimit.schema(gates),
     }),
 
@@ -439,6 +458,17 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
           'People the name can mean: exact matches first, then the latest funded. Empty when a profile id was sent.',
         ),
       candidate_count: z.number().int().describe('People found for the name, listed or not.'),
+      candidate_offset: z
+        .number()
+        .int()
+        .describe('Zero-based start of the requested page, or 0 with a profile id.'),
+      next_candidate_offset: z
+        .number()
+        .int()
+        .nullable()
+        .describe(
+          'Send as candidate_offset for the next page, or null when no more candidates were found.',
+        ),
       investigator: investigatorSchema
         .nullable()
         .describe('The person this answer is about, or null unless status is resolved.'),
@@ -476,7 +506,9 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         ),
       truncated: z
         .boolean()
-        .describe('True when candidates or projects was cut at its limit. The counts never are.'),
+        .describe(
+          'True when another candidate page exists or the project list was cut. The counts never are.',
+        ),
     }),
 
     enrichment: { clamped: clampedSchema },
@@ -546,8 +578,18 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         pi_name === undefined
           ? null
           : await searchName({ name: pi_name, orgName: org_name, fiscalYears: fiscal_years }, call);
-      const found = searchFields(search, candidateCount.value);
-      const candidatesCut = found.candidates.length < found.candidate_count;
+      const found = searchFields(search, candidateCount.value, input.candidate_offset);
+      const candidatesCut = found.next_candidate_offset !== null;
+      const pageGuidance: string[] = [];
+      if (candidatesCut) {
+        pageGuidance.push(
+          `Repeat the same name search with candidate_offset ${found.next_candidate_offset} (next_candidate_offset).`,
+        );
+      } else if (found.candidate_offset > 0 && found.candidates.length === 0) {
+        pageGuidance.push(
+          `This search found ${found.candidate_count} ${found.candidate_count === 1 ? 'candidate' : 'candidates'}. Start again with candidate_offset 0.`,
+        );
+      }
 
       const profileId = pi_profile_id ?? search?.only?.profile_id;
       if (search && profileId === undefined) {
@@ -556,7 +598,8 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
           status: isMiss ? ('not_found' as const) : ('ambiguous' as const),
           guidance: [
             ...nameNotes(search.name, { isCompared: true }),
-            ...(isMiss ? missGuidance(search) : ambiguityGuidance(search, found.candidates.length)),
+            ...(isMiss ? missGuidance(search) : ambiguityGuidance(search)),
+            ...pageGuidance,
           ].join(' '),
           ...found,
           ...NO_PORTFOLIO,
@@ -568,7 +611,10 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
       if (!read) {
         return {
           status: 'not_found' as const,
-          guidance: `No investigator matched profile id ${profileId}. Send pi_name to find the right one, or copy it from an investigator on a nihreporter_search_projects row.`,
+          guidance: [
+            `No investigator matched profile id ${profileId}. Send pi_name to find the right one, or copy it from an investigator on a nihreporter_search_projects row.`,
+            ...pageGuidance,
+          ].join(' '),
           ...found,
           ...NO_PORTFOLIO,
           truncated: candidatesCut,
@@ -580,10 +626,11 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
         ...(search?.only
           ? [
               ...nameNotes(search.name, { isCompared: true }),
-              ...resolutionGuidance(search, search.only, found.candidates.length),
+              ...resolutionGuidance(search, search.only, found),
             ]
           : []),
-        ...coverageGuidance(read),
+        ...pageGuidance,
+        ...coverageGuidance(read, projectCount.value),
       ];
       const answer = {
         status: 'resolved' as const,
@@ -607,6 +654,9 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
     format: (result) => {
       const { investigator, publication_links: publications, totals } = result;
       const notSearched = 'no name search';
+      const range = result.candidates.length
+        ? `${result.candidate_offset + 1}–${result.candidate_offset + result.candidates.length}`
+        : '0';
       return [
         {
           type: 'text',
@@ -616,6 +666,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
             `- **Status:** ${result.status} · **Resolved from a name:** ${yesNo(result.resolved_from_name)}`,
             `- **Award-years matching the name:** ${result.rows_matched ?? notSearched} · **Read:** ${result.rows_read ?? notSearched} · **Candidates complete:** ${result.candidates_complete === null ? notSearched : yesNo(result.candidates_complete)}`,
             `- **Truncated:** ${yesNo(result.truncated)}`,
+            `- **Candidate offset:** ${result.candidate_offset} · **Next candidate offset:** ${result.next_candidate_offset ?? 'none'}`,
             `- **Guidance:** ${result.guidance === null ? 'none' : inline(result.guidance)}`,
             '',
             ...section(
@@ -637,7 +688,7 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
                   ],
             ),
             ...section(
-              `Candidates (${result.candidates.length} of ${result.candidate_count} shown)`,
+              `Candidates (${range} of ${result.candidate_count})`,
               result.candidates.length === 0
                 ? []
                 : table(
@@ -713,8 +764,6 @@ export function buildGetPiPortfolioTool(gates: ToolGates) {
               return renderBreakdown({
                 dimension,
                 groups,
-                group_count: groups.length,
-                shown: groups.length,
                 counts_overlap: false,
               });
             }),

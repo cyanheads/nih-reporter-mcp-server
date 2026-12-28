@@ -74,14 +74,35 @@ const {
   direct_cost: _direct,
   indirect_cost: _indirect,
   funding_ics: _funders,
-  award_notice_date: _notice,
   congressional_district: _district,
   assistance_listing: _listing,
-  date_added: _added,
   ...FULL_PROJECT_ROW
 } = FULL_RECORD;
 
 describe('a full row', () => {
+  it('preserves ranges in source prose in both output forms', () => {
+    const record = recordOf({
+      abstract_text: '19\x1363% of individuals',
+      phr_text: 'meets 1&#x13;2 times per month',
+    });
+    expect(record.abstract).toBe('19–63% of individuals');
+    expect(record.public_health_relevance).toBe('meets 1–2 times per month');
+    const text = readBack(renderProjectRecord(record).join('\n'));
+    expect(text).toContain('> 19–63% of individuals');
+    expect(text).toContain('> meets 1–2 times per month');
+  });
+
+  it('names RePORTER as the source across search and record schemas', () => {
+    for (const field of [
+      projectRowSchema.shape.abstract,
+      projectRecordSchema.shape.abstract,
+      projectRecordSchema.shape.public_health_relevance,
+    ]) {
+      expect(field.description).toContain('RePORTER');
+      expect(field.description).not.toMatch(/applicant/i);
+    }
+  });
+
   it('maps to every field', () => {
     expect(toProjectRecord(FULL_UPSTREAM)).toEqual(FULL_RECORD);
     expect(toProjectRow(FULL_UPSTREAM)).toEqual(FULL_PROJECT_ROW);
@@ -540,10 +561,12 @@ describe('a search row', () => {
       'agency_code',
       'appl_id',
       'award_amount',
+      'award_notice_date',
       'award_type',
       'budget_end',
       'budget_start',
       'core_project_num',
+      'date_added',
       'fiscal_year',
       'funding_mechanism',
       'investigators',
